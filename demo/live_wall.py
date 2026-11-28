@@ -5,13 +5,22 @@ live_wall.py
 - 每床一條執行緒解碼，照真實速度播放（308 床的錄影比真實快 1.16–2.13 倍，播放時放慢回真實速度，SPEEDUP）；
   另一條執行緒即時跑主流程 v7＋床位判讀（crib_detect.detect，跟 live_view.py、評估同一段程式）和床位狀態機
   （crib_state.CribState：3 秒警示、照護中暫停計時、空床灰燈；crib_state.Liveness：超過 2 秒沒判讀完或出錯就紫燈）。
-  判讀時拿那一床「當下最新的一幀」，判讀跟不上時每床每秒判讀的幀數會掉（8 床在晶片上約每床 1.5 幀），畫面照原速播、不跟著卡。
+  判讀時拿那一床「當下最新的一幀」，判讀跟不上時每床每秒判讀的幀數會掉，畫面照原速播、不跟著卡。11/28 晚 8 床晶片實跑
+  （展演設定、牆面每秒重畫 15 次）每床每秒 1.1–1.4 幀、最長 1.7 秒沒判讀；同時有別的程式吃 CPU 時掉到 0.7–0.9 幀、紫燈一直閃，展演時不要開別的重程式。
 - 牆面 2×4 格：每格是那床的鏡頭畫面（裁成床位附近）、燈號外框、左上角床號和燈號、黃燈的 3 秒倒數條、白框是找到的臉、
   右下角是這床目前每秒判讀幾幀。右邊是各燈號床數和事件列表；上面是時鐘、合計判讀速度、在什麼硬體上跑。
   燈號規則跟 live_view.py 一樣（demo_render.display_state）：綠、黃（倒數中）、紅、藍（照護中）、灰（空床）、紫（離線）。
 - 紅燈推播（demo/ntfy_push.py）：某床變紅燈時推播到手機（標題「FirstGlance · Crib 03」、內容「Nose and mouth hidden for 3 s.
   Check now.」），只有文字、不送畫面；同一床一次紅燈只推一次（解除後再紅才再推）。topic 放環境變數 FG_NTFY_TOPIC，沒設就不推。
   背景送、逾時短，送不出去只記在事件列表，判讀照常。離線（紫燈）不推播（Harry 11/28 定）：--push-offline 才推，預設不推。
+- 紅燈警報聲（demo/alarm_sound.py，Harry 11/28–29 定）：某床一變紅燈筆電就響（跟推播同時），響兩次就停：「嗶聲＋英文」
+  「Crib 3, nose and mouth hidden.」、隔 --alarm-gap 秒（預設 1）再「嗶聲＋中文」「3號床，口鼻看不到。」（--voice en／zh 兩次同一種語言、
+  off 只有嗶聲）。好幾床同時變紅就排隊說完；還沒輪到就解除的不說。黃燈只叮一聲、不說話（Harry 11/29；--no-chime 不叮）。
+  離線（紫燈）不響、暫停時不響。
+  沒有「護理師按確認」：紅燈照原本規則自己解除。
+  每次紅燈的開始、結束時間記在 wall_*.json 的 reds（同時最多幾床紅、前一床解除到下一床變紅最短幾秒），對照播放清單用。
+  理由：場域訪談時聽到護理師上班不用手機，只看牆上螢幕和電腦（真的牆面螢幕測不了，先用筆電喇叭）。--no-sound 關掉。
+- 開始時記「程式啟動到每床都亮燈」幾秒（從 uv 啟動算；分成載入模型、暖機、開播到亮燈），印出來也存進 wall_*.json 的 startup。
 - 不是事先算好的：不讀 outputs/ 的任何東西。空床參考照（床位檔的 empty_ref）開始前先讀一張，等於安裝時拍的空床照。
 - 播放清單（--playlist，預設 demo/wall_playlist.json）：每床一串片段 {video, start, end}，可以接不同支影片
   （例如 11/23 那批一支只有一個姿勢）。片段之間的剪接點不拿前後兩幀比「床邊有沒有動」（不是真的有人來），
@@ -52,7 +61,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from demo import demo_render, ntfy_push
+from demo import alarm_sound, demo_render, ntfy_push
 from demo.demo_render import PRODUCT, STATES, font
 from demo.live_view import CHIP_FINALS, FPS, ascii_only, draw_fit, fit_lines
 from evaluation import video_labels
@@ -63,7 +72,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PLAYLIST = ROOT / "demo" / "wall_playlist.json"
 LOG_DIR = ROOT / "outputs" / "demo_wall"
 TITLE = f"{PRODUCT} · nurse station"
-DISPLAY_FPS = 30   # 牆面每秒重畫幾次（影片照各自的原速播，這裡只是畫面更新）
+DISPLAY_FPS = 15   # 牆面每秒重畫幾次（影片照各自的原速播，這裡只是畫面更新）。重畫跟判讀搶 CPU（Python 一次只跑一條）：
+                   # 11/28 晚 8 床晶片實跑，30 → 15 讓每床每秒判讀 0.98–1.21 → 1.09–1.42 幀、最長沒判讀 1.94 → 1.67 秒（2 秒就紫燈）
 COLS, ROWS = 4, 2
 # 錄影比真實快幾倍（播放時放慢回真實速度）。308 床那 3 支是 rtsp_check --record 每判讀一次才存一幀、檔案卻標每秒 5 幀，
 # 照它每列的真實時間算（outputs/field/20261117/*.csv，見 docs/影片測試結果.md §3l）；另一間月子中心那支現場判讀時每秒 5 幀，比真實快 1.8%。
@@ -503,6 +513,9 @@ class Wall:
         self.lock = threading.Lock()
         self.events, self.version = deque(maxlen=60), 0
         self.notifier = None
+        self.alarm = None       # main() 設：alarm_sound.Alarm（紅燈警報聲）
+        self.red_open, self.reds = {}, []   # 紅燈中的床 → 開始時間；結束的紅燈 [(床, 開始, 結束)]（展演時鐘秒）
+        self.startup = {}       # main() 填：程式啟動到亮燈各步驟幾秒
         self.top, self.side = int(76 * k), int(400 * k)
         pad = self.pad = int(14 * k)
         gw, gh = self.W - self.side - 2 * pad, self.H - self.top - 2 * pad
@@ -535,8 +548,18 @@ class Wall:
 
     def on_show(self, an, prev, show, new_alert):
         """Analyzer 的執行緒呼叫：燈號變了。紅、藍、灰記成事件（開頭的灰也記：開機時就是空床）；新的紅燈推播。"""
+        t = self.clock.now()
+        with self.lock:   # 紅燈時段（對照播放清單：同時幾床紅、間隔多久）
+            if show == "red" and prev != "red":
+                self.red_open[an.crib] = t
+            elif prev == "red" and an.crib in self.red_open:
+                self.reds.append((an.crib, self.red_open.pop(an.crib), t))
+        if show == "count" and prev not in (None, "count") and self.alarm is not None and not an.offline:
+            self.alarm.yellow(an.crib)   # 黃燈：叮一聲（正在響紅燈警報時不叮）
         if show not in EVENT_TEXT or (prev is None and show != "empty"):
             return
+        if show == "red" and new_alert and self.alarm is not None:   # 警報聲跟推播同時（先響，推播在背景送）
+            self.alarm.trigger(an.crib)
         ev = self.add_event(show, an.crib, EVENT_TEXT[show])
         if show == "red" and new_alert and self.notifier is not None and self.notifier.enabled:
             if self.notifier.send(ntfy_push.crib_title(an.crib), ntfy_push.ALERT_TEXT, event=ev, red_at=time.monotonic()):
@@ -609,6 +632,10 @@ class Wall:
     def restart(self, reason, clear=False):
         """從頭播：所有床的片段、狀態機、推播紀錄（哪床已經推過）重來。clear＝連事件列表也清掉（按 r 時；
         自動播完一輪不清，事件列表像真的護理站一樣一直往下記）。"""
+        with self.lock:   # 重播時還在紅的床：紅燈到這裡結束
+            now = self.clock.now()
+            self.reds += [(c, t, now) for c, t in self.red_open.items()]
+            self.red_open.clear()
         self.clock.new_loop()
         for feed, an in self.cribs:
             feed.restart()
@@ -803,6 +830,22 @@ class Wall:
             self._pills.clear()
         return canvas
 
+    def red_report(self):
+        """紅燈時段：每次 (床, 開始, 結束)、同時最多幾床紅、前一次紅燈全部解除到下一床變紅最短幾秒（展演時鐘秒）。"""
+        with self.lock:
+            now = self.clock.now()
+            spans = sorted(self.reds + [(c, t, None) for c, t in self.red_open.items()], key=lambda x: x[1])
+        most, gaps, last_end = 0, [], None
+        for i, (_, t0, t1) in enumerate(spans):
+            most = max(most, sum(1 for _, a, b in spans if a <= t0 < (b if b is not None else now)))
+            if last_end is not None and t0 > last_end:
+                gaps.append(t0 - last_end)
+            elif last_end is not None:
+                gaps.append(0.0)   # 重疊
+            last_end = max(last_end or 0.0, t1 if t1 is not None else now)
+        return {"reds": [{"crib": c, "start_s": round(a, 1), "end_s": round(b, 1) if b is not None else None} for c, a, b in spans],
+                "red_max_at_once": most, "red_min_gap_s": round(min(gaps), 1) if gaps else None}
+
     def summary(self, started, wall_s):
         import hailo.chip_process as cp
         n = self.notifier
@@ -813,6 +856,12 @@ class Wall:
             "chip_restarts": cp.restarts,
             "chip_call_timeout_s": cp.CALL_TIMEOUT_S if os.environ.get("FG_CHIP_PROCESS") == "1" else None,
             "chip_call_max_ms": round(max(self.call_max_s, getattr(cp, "call_max_s", 0.0)) * 1000) or None,
+            "startup": self.startup,
+            "alarm": {"enabled": bool(self.alarm and self.alarm.enabled), "voice": self.alarm.voice if self.alarm else None,
+                      "voice_ready": bool(self.alarm and self.alarm.voiced), "gap_s": self.alarm.gap_s if self.alarm else None,
+                      "red_starts": self.alarm.triggers if self.alarm else 0, "plays": self.alarm.plays if self.alarm else 0,
+                      "yellow_chimes": self.alarm.chimes if self.alarm else 0},
+            **self.red_report(),
             "push": {"enabled": bool(n and n.enabled), "sent": n.sent if n else 0, "failed": n.failed if n else 0,
                      "dropped": n.dropped if n else 0,
                      "median_s": round(float(np.median(n.latencies)), 2) if n and n.latencies else None},
@@ -875,7 +924,31 @@ def parse_faults(specs):
     return sorted(out, key=lambda f: f[0])
 
 
+def process_start():
+    """這個程式從什麼時候開始跑（epoch 秒）。用 uv run 啟動時從 uv 那個程序算（含 uv 檢查環境的時間）：
+    Windows 上是 uv → .venv 的 python.exe（啟動器）→ 真的 python，往上找最外面那個 uv／python。"""
+    import psutil
+    p = psutil.Process()
+    start, name = p.create_time(), "python"
+    try:
+        for anc in p.parents()[:3]:
+            n = anc.name().lower()
+            if not (n.startswith("uv") or n.startswith("python")):
+                break
+            start, name = anc.create_time(), "uv" if n.startswith("uv") else name
+    except psutil.Error:
+        pass
+    return start, name
+
+
 def main():
+    t0, t0_from = process_start()
+    startup = {"from": t0_from}
+
+    def mark(name):   # 程式啟動到這一步幾秒（累計）
+        startup[name] = round(time.time() - t0, 2)
+
+    mark("imports_s")
     ap = argparse.ArgumentParser(description="決賽展演：8 床護理站牆面即時判讀＋紅燈推播")
     ap.add_argument("--playlist", default=str(PLAYLIST), help="播放清單（預設 demo/wall_playlist.json）")
     ap.add_argument("--clip", nargs="*", metavar="影片:開始:結束", help="不用播放清單，直接給每床一段（給幾個就幾床）")
@@ -897,6 +970,14 @@ def main():
     ap.add_argument("--log-every", type=float, default=60, help="每幾秒印一行、存一次紀錄（預設 60）")
     ap.add_argument("--no-push", action="store_true", help="不推播（就算設了 FG_NTFY_TOPIC）")
     ap.add_argument("--push-offline", action="store_true", help="離線（紫燈）也推播（預設不推；同時離線的床合成一則）")
+    ap.add_argument("--display-fps", type=float, default=DISPLAY_FPS,
+                    help=f"牆面每秒重畫幾次（預設 {DISPLAY_FPS}；畫面重畫跟判讀搶 CPU，調低可以讓每床多判讀幾幀）")
+    ap.add_argument("--no-sound", action="store_true", help="紅燈不響警報聲")
+    ap.add_argument("--voice", default="both", choices=list(alarm_sound.ORDER),
+                    help="紅燈響兩次各說什麼語言（both：英文一次、中文一次，預設；en／zh：兩次同一種；off：只有嗶聲）")
+    ap.add_argument("--no-chime", action="store_true", help="黃燈不叮（預設叮一聲）")
+    ap.add_argument("--alarm-gap", type=float, default=alarm_sound.GAP_S,
+                    help=f"兩次警報聲之間隔幾秒（預設 {alarm_sound.GAP_S:g}）")
     ap.add_argument("--fault", nargs="*", metavar="種類@秒[:床號]",
                     help="測紫燈：展演第幾秒製造故障。error＝判讀出錯 5 秒（加 :床號 只有那床）；"
                          "kill＝砍掉晶片子程序；hang＝暫停晶片子程序（後兩個要 --chip）")
@@ -919,6 +1000,10 @@ def main():
                            for s in segs)
         print(f"  Crib {crib}：{parts}，共 {sum(s.real for s in segs):.0f} 秒" + (f"｜{note}" if note else ""))
     print(f"一輪 {show_len:.0f} 秒" + ("（播完停止）" if args.once else "（播完從頭再播）"))
+    mark("playlist_s")
+    # 警報聲：每床的語音在背景合成（跟載入模型同時，不拖慢開機）；好之前紅燈只響嗶聲
+    alarm = alarm_sound.Alarm([c for c, _, _ in cribs], args.voice, args.alarm_gap, enabled=not args.no_sound,
+                              chime=not args.no_chime)
 
     print("載入模型（RTMO、YuNet" + ("、口鼻小塊模型" if args.mode in ("v6_slot", "v7_slot") else "")
           + ("、RetinaFace" if args.mode == "v7_slot" else "") + "）…")
@@ -932,6 +1017,7 @@ def main():
         print(f"晶片子程序：主程序等一次呼叫最多 {cp.CALL_TIMEOUT_S:g} 秒"
               + (f"（一次好幾張時每張多 {pipe:g} 秒）" if pipe else "") + "、子程序等晶片最多 "
               + (f"{cp.JOB_TIMEOUT_MS} ms" if hasattr(cp, "JOB_TIMEOUT_MS") else "10 秒（舊版 chip_process）"))
+    mark("models_s")
 
     W = args.width // 2 * 2
     H = W * 9 // 16 // 2 * 2
@@ -942,17 +1028,22 @@ def main():
     print("暖機（每床先判讀一次）…")
     for (_, an), (_, segs, _) in zip(wall.cribs, cribs):
         an.warmup(segs[0].first, segs[0])
+    mark("warmup_s")
+    wall.startup = startup
     if not args.no_push:
         wall.notifier = ntfy_push.Notifier(on_result=wall.on_push_result)
     print(f"推播：{wall.notifier.describe() if wall.notifier else 'off (--no-push)'}"
           + ("；離線也推" if args.push_offline else ""))
+    wall.alarm = alarm
+    print(f"警報聲：{alarm.describe()}" + ("（語音還在合成，好之前只響嗶聲）" if alarm.enabled and args.voice != "off"
+                                              and not alarm.voiced and alarm.voice_error is None else ""))
 
     writer = None
     if args.save:
         Path(args.save).parent.mkdir(parents=True, exist_ok=True)
-        writer = cv2.VideoWriter(args.save, cv2.VideoWriter_fourcc(*"avc1"), DISPLAY_FPS, (W, H))
+        writer = cv2.VideoWriter(args.save, cv2.VideoWriter_fourcc(*"avc1"), args.display_fps, (W, H))
         if not writer.isOpened():
-            writer = cv2.VideoWriter(args.save, cv2.VideoWriter_fourcc(*"mp4v"), DISPLAY_FPS, (W, H))
+            writer = cv2.VideoWriter(args.save, cv2.VideoWriter_fourcc(*"mp4v"), args.display_fps, (W, H))
     full = args.fullscreen
     if not args.no_window:
         cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL)
@@ -972,8 +1063,9 @@ def main():
     for feed, an in wall.cribs:
         feed.start()
         an.start()
+    mark("play_s")
     print("開始（q／Esc 結束、空白鍵暫停、r 從頭重播、f 全螢幕、o 示範紫燈）")
-    wall0, next_log, frame_dt = time.monotonic(), args.log_every, 1 / DISPLAY_FPS
+    wall0, next_log, frame_dt = time.monotonic(), args.log_every, 1 / args.display_fps
     next_frame, canvas = time.monotonic(), None
     try:
         while True:
@@ -984,6 +1076,17 @@ def main():
             if args.duration and wall.clock.now() >= args.duration:
                 break
             wall.poll_offline()
+            if "all_lit_s" not in startup:   # 開機到亮燈：每床第一次判讀完、有燈號
+                lit = sum(an.show is not None for _, an in wall.cribs)
+                if lit and "first_light_s" not in startup:
+                    mark("first_light_s")
+                if lit == len(wall.cribs):
+                    mark("all_lit_s")
+                    print(f"[{now_str()}] 程式啟動到 {wall.cribs_text()} 都亮燈 {startup['all_lit_s']:.1f} 秒（從 {t0_from} 啟動算；"
+                          f"載入影片 {startup['playlist_s']:.1f}、模型載好 {startup['models_s']:.1f}、暖機完 {startup['warmup_s']:.1f}、"
+                          f"開播 {startup['play_s']:.1f}、第一床亮燈 {startup['first_light_s']:.1f} 秒）", flush=True)
+            # 警報聲：還有任何一床紅燈（離線的不算：紫燈不響）就每隔幾秒響；暫停時不響
+            wall.alarm.update([] if wall.clock.paused else [an.crib for _, an in wall.cribs if an.show == "red" and not an.offline])
             wall.run_faults()
             canvas = wall.render()
             wall.frames += 1
@@ -1030,8 +1133,14 @@ def main():
                       flush=True)
     except KeyboardInterrupt:
         print("（Ctrl+C）")
+    wall.alarm.stop()
     for feed, an in wall.cribs:
         feed.stopped = an.stopped = True
+    # 等判讀執行緒把手上那一幀做完再往下：不然程式結束時晶片子程序先被收掉，判讀途中的呼叫會當成晶片斷線、
+    # 在結束途中重開子程序（11/28 晚 8 床晶片實跑結束時看到 EOFError＋PermissionError）。
+    deadline = time.monotonic() + 6
+    for feed, an in wall.cribs:
+        an.join(timeout=max(0.1, deadline - time.monotonic()))
     if writer is not None:
         writer.release()
         print(f"→ {args.save}")
@@ -1045,6 +1154,11 @@ def main():
     print(f"跑了 {s['seconds']:.0f} 秒（展演時鐘 {s['show_seconds']:.0f} 秒）；畫面 {s['display_fps']} 幀/秒；晶片重開 {s['chip_restarts']} 次"
           + (f"（最慢一次呼叫 {s['chip_call_max_ms']} ms）" if s['chip_call_max_ms'] else "") + "；"
           f"推播送出 {s['push']['sent']}、失敗 {s['push']['failed']}" + (f"、中位數 {s['push']['median_s']} 秒" if s['push']['median_s'] else ""))
+    if s["reds"]:
+        print("紅燈：" + "、".join(f"{r['crib']} {r['start_s']:.1f}–" + (f"{r['end_s']:.1f}" if r['end_s'] is not None else "…")
+                                for r in s["reds"])
+              + f"（展演時鐘秒）；同時最多 {s['red_max_at_once']} 床紅"
+              + (f"；前一次紅燈解除到下一床變紅最短 {s['red_min_gap_s']} 秒" if s["red_min_gap_s"] is not None else ""))
     for c in s["cribs"]:
         print(f"  Crib {c['crib']}：判讀 {c['analyses']} 次（每秒 {c['per_s']}，最近每次 {c['ms_recent']} ms），最長 {c['max_gap_s']} 秒沒判讀；"
               f"離線 {c['offline_lapses']} 次共 {c['offline_s']} 秒、出錯 {c['errors']} 次；紅燈 {c['red_alerts']} 次；"
