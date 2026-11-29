@@ -3,7 +3,7 @@
 //       → 4 紅燈處理（Acknowledge 記到事件列表）→ 5 手機推播（只有文字）。
 // 離線（紫燈，2026/11/23）：右上角 ⚡ 模擬一次晶片卡住（錄好的判定裡沒有真的斷線，所以是模擬，畫面上會標明）。
 //   跟 live_view.py／crib_state.Liveness 同一套規則：最後一次判讀後 OFFLINE_AFTER 秒還沒有新的判讀就變紫燈，
-//   主程序 12 秒逾時重開晶片、約 FAULT_S 秒後恢復。鏡頭畫面照常播（影像來自監視主機，不經過 AI 盒子），只是燈號不明。
+//   晶片呼叫 2 秒沒回應就重開晶片子程序（約 3 秒），約 FAULT_S 秒後恢復。鏡頭畫面照常播（影像來自監視主機，不經過 AI 盒子），只是燈號不明。
 //   離線期間錄好的燈號變化，恢復時才顯示（那段時間系統其實不知道）；離線前已經響的紅燈不會因為離線就收掉，要等恢復或護理師確認。
 //   恢復後直接接錄好的燈號（真的系統會把離線那段當成「看不到」接著計時，見 crib_state.CribState.resume，可能更早變紅）。
 //   離線要不要推播到手機還沒定，所以只在護理站顯示。
@@ -13,7 +13,7 @@ const PRODUCT = "FirstGlance";        // 產品名（暫定），改這裡就好
 const STORE_KEY = "firstglance.setup"; // 安裝設定存在 localStorage
 const ALERT_TEXT = "nose and mouth hidden 3 s";
 const OFFLINE_AFTER = 2;               // 秒；跟 pipeline/crib_state.OFFLINE_AFTER 一樣
-const FAULT_S = 13.5;                  // 模擬晶片卡住到恢復的秒數（hailo/結果.md：逾時 12 秒＋重開約 1.5 秒）
+const FAULT_S = 6.5;                   // 模擬晶片卡住到恢復的秒數（2026/11/29 8 床牆面實測 --fault hang：故障到燈號恢復 5.5–6.6 秒＝逾時 2–3 秒＋重開約 3.2 秒＋下一次判讀；紫燈 3.9–5.6 秒）
 const OFFLINE_STATE = { color: "#7b1fa2", title: "OFFLINE", desc: "Not being analysed right now: check this crib in person" };
 
 const $ = (id) => document.getElementById(id);

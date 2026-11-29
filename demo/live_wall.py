@@ -20,6 +20,10 @@ live_wall.py
   沒有「護理師按確認」：紅燈照原本規則自己解除。
   每次紅燈的開始、結束時間記在 wall_*.json 的 reds（同時最多幾床紅、前一床解除到下一床變紅最短幾秒），對照播放清單用。
   理由：場域訪談時聽到護理師上班不用手機，只看牆上螢幕和電腦（真的牆面螢幕測不了，先用筆電喇叭）。--no-sound 關掉。
+- 畫面凍結（crib_state.FreezeCheck，2026/11/29 主流程加的）：送去判讀的畫面扣掉時間浮水印（床位檔的 osd_*）連續 3 秒每個像素都一樣
+  → 跟離線一樣紫燈（不判讀、狀態機不動、不響、不推播），畫面又動了照離線恢復接回去。換段時重新比。
+  牆面自己「停在最後一幀」（這床的片段比一輪短、或影片比片段先結束）重複交出去的那一幀標成 held、不算凍結：那是展演補的，不是鏡頭卡住。
+  --fault freeze@秒[:床號] 測：送去判讀的畫面卡在同一幀 FREEZE_TEST_S 秒（牆上的影片照常播）。
 - 開始時記「程式啟動到每床都亮燈」幾秒（從 uv 啟動算；分成載入模型、暖機、開播到亮燈），印出來也存進 wall_*.json 的 startup。
 - 不是事先算好的：不讀 outputs/ 的任何東西。空床參考照（床位檔的 empty_ref）開始前先讀一張，等於安裝時拍的空床照。
 - 播放清單（--playlist，預設 demo/wall_playlist.json）：每床一串片段 {video, start, end}，可以接不同支影片
@@ -35,11 +39,13 @@ live_wall.py
     uv run python -m demo.live_wall --chip --no-window --no-push --duration 600           # 不開視窗的測試（不推播、10 分鐘；
                                                                                           # 展演最多播 3 分鐘，11/28 取消了整夜測試）
     uv run python -m demo.live_wall --chip --fault hang@60 kill@120 error@180:03          # 測紫燈：晶片卡住、當掉、03 床判讀出錯 5 秒
+    uv run python -m demo.live_wall --cribs 01 --fault freeze@20                          # 測畫面凍結：第 20 秒起送去判讀的畫面卡住 8 秒
 按鍵：q／Esc 結束、空白鍵暫停、r 從頭重播（燈號、事件、推播紀錄都重來；自動播完一輪時事件列表不清）、f 全螢幕切換、
       o 現場示範紫燈（--chip 時暫停晶片子程序＝晶片卡住，主程序等不到回應就砍掉重開、自己恢復；CPU 時所有床判讀出錯 5 秒）。
       恢復要多久看 hailo/chip_process 的等候上限：11/28 晚起主程序最多等 2 秒（CALL_TIMEOUT_S）再重開；剛好有一床一次送好幾張
-      口鼻小塊（走管線）時多等每張 PIPE_PER_IMAGE_S（0.5 秒，3 張＝3.5 秒）。預估全部約 4–5 秒、紫燈約 2–3 秒
-      （2 秒沒判讀才紫，晶片上還沒量）；舊版等 12 秒，全部約 13.5 秒。
+      口鼻小塊（走管線）時多等每張 PIPE_PER_IMAGE_S（0.5 秒，3 張＝3.5 秒）。11/29 8 床晶片實測（--fault hang／kill 各兩次，
+      outputs/demo_wall/wall_20261129_071713*）：卡住時等 2–3 秒、重開約 3.2 秒，故障到燈號恢復 5.5–6.6 秒、紫燈 3.9–5.6 秒、
+      單床最長 7.6 秒沒判讀；砍掉子程序時故障到恢復約 3.6–4 秒、紫燈 1.9–2.5 秒；8 床都恢復、沒有多出紅燈。舊版等 12 秒，全部約 13.5 秒。
 紀錄：每分鐘印一行、存一次 outputs/demo_wall/wall_<開始時間>.json（每床判讀次數、每秒幾幀、最長多久沒判讀、離線次數、推播）；
       同名的 _minutes.csv 每分鐘一列（這一分鐘每床判讀幾次、最長多久沒判讀、離線和晶片重開累計、畫面幀數、CPU %、
       這一分鐘最慢一次晶片呼叫 call_max_ms：chip_process.call_max_s，新版才有，跟主 session 的 soak_chip 同一個數），
@@ -79,9 +85,11 @@ COLS, ROWS = 4, 2
 # 照它每列的真實時間算（outputs/field/20261117/*.csv，見 docs/影片測試結果.md §3l）；另一間月子中心那支現場判讀時每秒 5 幀，比真實快 1.8%。
 SPEEDUP = {"bed308_main_121857": 2.135, "bed308_v4_122418": 1.527, "bed308_v5_123331": 1.161, "pp_main_215118": 1.018}
 EVENT_TEXT = {"red": "nose and mouth hidden 3 s", "care": "adult at the crib", "empty": "baby out of the crib",
-              "offline": "no analysis for 2 s: check in person", "online": "analysis resumed"}
+              "offline": "no analysis for 2 s: check in person", "online": "analysis resumed",
+              "frozen": "camera picture frozen: check in person"}
 COUNT_ORDER = ("GREEN", "YELLOW", "RED", "BLUE", "GRAY", "OFFLINE")
-FAULTS = ("error", "kill", "hang")
+FAULTS = ("error", "kill", "hang", "freeze")
+FREEZE_TEST_S = 8  # --fault freeze：送去判讀的畫面卡在同一幀幾秒（跟 live_view 一樣）
 ERROR_S = 5        # --fault error：判讀連續出錯幾秒（跟 live_view 一樣）
 OFFLINE_GROUP_S = 1.0   # --push-offline：這麼多秒內一起離線的床合成一則推播（晶片斷線時 8 床會同時離線）
 BG, INK, MUTED, BRAND, LINE = (251, 249, 247), (30, 30, 30), (110, 120, 130), (16, 74, 133), (228, 225, 220)
@@ -117,6 +125,7 @@ class Segment:
                 print(f"[注意] {file} 還沒轉好，{video} 先播原檔（python -m demo.wall_clips 轉檔）")
         self.doll, slot = next(iter(ann[video]["slots"].items()))
         self.rect, self.rot = slot["rect"], slot["rot"]
+        self.osd = slot.get("osd")   # 時間浮水印範圍（畫面凍結偵測扣掉這一塊；手機拍的沒有＝None）
         cap = cv2.VideoCapture(str(self.path))
         self.fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         self.size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
@@ -289,12 +298,12 @@ class Feed(threading.Thread):
         thumb[oy:oy + h, ox:ox + w] = cv2.resize(frame[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_AREA)
         return thumb
 
-    def publish(self, epoch, pt, i, frame, thumb):
+    def publish(self, epoch, pt, i, frame, thumb, held=False):
         with self.lock:
             if epoch != self.epoch:   # 讀這一幀的時候按了重播：不收
                 return
             self.seq += 1
-            self.latest = {"seq": self.seq, "epoch": epoch, "pt": pt, "seg": i, "frame": frame}
+            self.latest = {"seq": self.seq, "epoch": epoch, "pt": pt, "seg": i, "frame": frame, "held": held}
             if thumb is not None:
                 self.thumb, self.thumb_seg = thumb, i
 
@@ -312,7 +321,7 @@ class Feed(threading.Thread):
                 last = self.snapshot()
                 if last is not None and pt - held_at >= self.HOLD_S:
                     held_at = pt
-                    self.publish(epoch, pt, last["seg"], last["frame"], None)
+                    self.publish(epoch, pt, last["seg"], last["frame"], None, held=True)   # 展演補的，不算畫面凍結
                 time.sleep(0.02)
                 continue
             seg = self.segs[i]
@@ -356,6 +365,7 @@ class Analyzer(threading.Thread):
         self.lock = threading.Lock()
         self.stopped = False
         self.count = self.errors = self.resumes = self.alerts = self.lapses = 0
+        self.frozen_frames = 0   # 判成畫面凍結、沒判讀的幀數
         self.max_gap, self.last_done, self.offline_s = 0.0, None, 0.0
         self.max_gap_min = 0.0   # 這一分鐘裡最長多久沒判讀（每分鐘的紀錄讀完歸零）
         self.ms_hist = deque(maxlen=10)
@@ -372,6 +382,7 @@ class Analyzer(threading.Thread):
             self.last_seq, self.last_pt = None, None
             self.show, self.in_alert, self.count_s = None, False, 0.0
             self.boxes, self.box_seg = [], None
+            self.freeze, self.freeze_seg, self.held = None, None, None   # 畫面凍結偵測：換段（或重播）時重新開始比
 
     def warmup(self, frame, seg):
         """開始前先判讀一次（模型、晶片第一次跑比較慢），結果不用。"""
@@ -394,6 +405,20 @@ class Analyzer(threading.Thread):
                 continue
             self.last_seq = snap["seq"]
             seg, frame, pt = self.feed.segs[snap["seg"]], snap["frame"], snap["pt"]
+            if self.wall.freeze_test(self.crib):   # --fault freeze：送去判讀的畫面卡在同一幀
+                self.held = frame if self.held is None else self.held
+                frame = self.held
+            else:
+                self.held = None
+            # 換段時重新比（剪接點前後不是同一個畫面）；--fault freeze 卡住的時候不換（卡住的還是同一幀）
+            if self.freeze is None or (snap["seg"] != self.freeze_seg and self.held is None):
+                self.freeze, self.freeze_seg = crib_state.FreezeCheck(seg.osd), snap["seg"]
+            if not snap.get("held") and self.freeze.update(frame, pt):
+                # 畫面凍結：跟離線一樣（不判讀、狀態機不動）；畫面又動了，下一次判讀照離線恢復（ctx.resume）接回去
+                self.frozen_frames += 1
+                self.live.fail(f"camera picture frozen: no change for {crib_state.FREEZE_S:g} s or more")
+                time.sleep(interval)
+                continue
             tic = time.perf_counter()
             try:
                 self.wall.inject_error(self.crib)
@@ -527,6 +552,7 @@ class Wall:
         self._pills, self._base, self._base_key = {}, None, None
         self.faults = parse_faults(args.fault)
         self.error_until = {}   # 床號或 "*" → 展演時鐘幾秒前判讀都出錯
+        self.freeze_until = {}  # 床號或 "*" → 展演時鐘幾秒前送去判讀的畫面卡在同一幀（--fault freeze）
         self.pending_off, self.pending_off_at = [], None
         self.frames = 0
         self.call_max_s = 0.0   # 全程最慢一次晶片呼叫（MinuteLog 每分鐘把 chip_process.call_max_s 收進來再歸零）
@@ -586,7 +612,9 @@ class Wall:
             if off:
                 an.lapses += 1
                 an.offline_since = self.clock.now()
-                if an.live.error:   # 判讀出錯是馬上離線，不是等 2 秒
+                if an.live.error and an.live.error.startswith("camera picture frozen"):
+                    text = EVENT_TEXT["frozen"]
+                elif an.live.error:   # 判讀出錯是馬上離線，不是等 2 秒
                     text = f"analysis failing: check in person ({ascii_only(an.live.error)[:50]})"
                 else:
                     text = EVENT_TEXT["offline"]
@@ -612,6 +640,10 @@ class Wall:
         if now < self.error_until.get(crib, -1) or now < self.error_until.get("*", -1):
             raise RuntimeError("simulated analysis error (--fault error)")
 
+    def freeze_test(self, crib):
+        now = self.clock.now()
+        return now < self.freeze_until.get(crib, -1) or now < self.freeze_until.get("*", -1)
+
     def run_faults(self):
         now = self.clock.now()
         while self.faults and now >= self.faults[0][0]:
@@ -619,6 +651,9 @@ class Wall:
             print(f"[故障測試] 展演第 {now:.1f} 秒：{kind}" + (f"（Crib {crib}）" if crib else ""), flush=True)
             if kind == "error":
                 self.error_until[crib or "*"] = at + ERROR_S
+                continue
+            if kind == "freeze":
+                self.freeze_until[crib or "*"] = at + FREEZE_TEST_S
                 continue
             import hailo.chip_process as cp
             if cp._proc is None:
@@ -870,7 +905,7 @@ class Wall:
                        "ms_recent": round(float(np.mean(an.ms_hist)), 0) if an.ms_hist else None,
                        "max_gap_s": round(an.max_gap, 2), "offline_lapses": an.lapses,
                        "offline_s": round(an.offline_s + (self.clock.now() - an.offline_since if an.offline else 0), 1),
-                       "errors": an.errors, "resumes": an.resumes, "red_alerts": an.alerts,
+                       "errors": an.errors, "resumes": an.resumes, "red_alerts": an.alerts, "frozen_frames": an.frozen_frames,
                        "decoded": feed.decoded, "skipped": feed.skipped} for feed, an in self.cribs],
         }
 
@@ -919,7 +954,7 @@ def parse_faults(specs):
         kind, _, rest = s.partition("@")
         sec, _, crib = rest.partition(":")
         if kind not in FAULTS or not sec:
-            raise SystemExit(f"--fault {s}：要寫成 種類@秒（error 可以加 :床號），種類是 {'／'.join(FAULTS)}")
+            raise SystemExit(f"--fault {s}：要寫成 種類@秒（error、freeze 可以加 :床號），種類是 {'／'.join(FAULTS)}")
         out.append((float(sec), kind, crib or None))
     return sorted(out, key=lambda f: f[0])
 
@@ -980,7 +1015,8 @@ def main():
                     help=f"兩次警報聲之間隔幾秒（預設 {alarm_sound.GAP_S:g}）")
     ap.add_argument("--fault", nargs="*", metavar="種類@秒[:床號]",
                     help="測紫燈：展演第幾秒製造故障。error＝判讀出錯 5 秒（加 :床號 只有那床）；"
-                         "kill＝砍掉晶片子程序；hang＝暫停晶片子程序（後兩個要 --chip）")
+                         "kill＝砍掉晶片子程序；hang＝暫停晶片子程序（這兩個要 --chip）；"
+                         f"freeze＝送去判讀的畫面卡住 {FREEZE_TEST_S} 秒（測畫面凍結，加 :床號 只有那床）")
     args = ap.parse_args()
     if args.chip:   # 要在載入模型之前設；殘留的 YuNet HEF、合批設定拿掉（跟 live_view 一樣）
         for k in ("FG_YUNET_HEF", "FG_CHIP_BATCH"):
