@@ -19,6 +19,8 @@ live_wall.py
   離線（紫燈）不響、暫停時不響。
   沒有「護理師按確認」：紅燈照原本規則自己解除。
   每次紅燈的開始、結束時間記在 wall_*.json 的 reds（同時最多幾床紅、前一床解除到下一床變紅最短幾秒），對照播放清單用。
+  ended_by 是怎麼結束的：cleared（燈號解除）、offline（紅燈中離線，畫面變紫燈，收在離線那一刻）、replay（從頭播）、
+  沒有＝跑完時還紅著；離線恢復後還是紅燈的另開一段、標 after_offline（不算進「最短幾秒」）。
   理由：場域訪談時聽到護理師上班不用手機，只看牆上螢幕和電腦（真的牆面螢幕測不了，先用筆電喇叭）。--no-sound 關掉。
 - 畫面凍結（crib_state.FreezeCheck，2026/11/29 主流程加的）：送去判讀的畫面扣掉時間浮水印（床位檔的 osd_*）連續 3 秒每個像素都一樣
   → 跟離線一樣紫燈（不判讀、狀態機不動、不響、不推播），畫面又動了照離線恢復接回去。換段時重新比。
@@ -373,12 +375,17 @@ class Analyzer(threading.Thread):
         self.offline, self.offline_since = False, None
         self.reset()
 
-    def reset(self):
-        """從頭播：狀態機、床位特徵、心跳全部重來（主執行緒呼叫，要在 feed.restart() 之後）。"""
+    def reset(self, keep_offline=False):
+        """從頭播：狀態機、床位特徵、心跳全部重來（主執行緒呼叫，要在 feed.restart() 之後）。
+        keep_offline（播放清單從頭播：自動播完一輪、按 r）：離線中的床（晶片拔掉、卡住、判讀出錯、畫面凍結）留著原本的心跳，
+        繼續是紫燈、離線秒數接著數，要等真的判讀完成（live.ok()）才解除；判讀正常的床心跳重新起算（重開影片那一下不算沒判讀）。
+        2026/11/29 真的拔 USB 時發現：原本從頭播一律換新的心跳，晶片還拔著，8 床卻同時被記成恢復、灰一下又變紫燈、秒數從 0 開始。
+        開播前那次（換了展演時鐘）不留。"""
         with self.lock:
             self.epoch = self.feed.epoch
             self.ctx, self.feat, self.feat_key, self.seg = crib_state.CribState(), None, None, None
-            self.live = crib_state.Liveness(clock=self.wall.clock.now)
+            if not (keep_offline and (self.offline or self.live.offline())):
+                self.live = crib_state.Liveness(clock=self.wall.clock.now)
             self.last_seq, self.last_pt = None, None
             self.show, self.in_alert, self.count_s = None, False, 0.0
             self.boxes, self.box_seg = [], None
@@ -539,7 +546,8 @@ class Wall:
         self.events, self.version = deque(maxlen=60), 0
         self.notifier = None
         self.alarm = None       # main() 設：alarm_sound.Alarm（紅燈警報聲）
-        self.red_open, self.reds = {}, []   # 紅燈中的床 → 開始時間；結束的紅燈 [(床, 開始, 結束)]（展演時鐘秒）
+        # 紅燈中的床 → (開始時間, 是不是離線恢復後接著紅)；結束的紅燈 [(床, 開始, 結束, 怎麼結束, 離線恢復後接著紅)]（展演時鐘秒）
+        self.red_open, self.reds = {}, []
         self.startup = {}       # main() 填：程式啟動到亮燈各步驟幾秒
         self.top, self.side = int(76 * k), int(400 * k)
         pad = self.pad = int(14 * k)
@@ -577,9 +585,9 @@ class Wall:
         t = self.clock.now()
         with self.lock:   # 紅燈時段（對照播放清單：同時幾床紅、間隔多久）
             if show == "red" and prev != "red":
-                self.red_open[an.crib] = t
+                self.red_open[an.crib] = (t, False)
             elif prev == "red" and an.crib in self.red_open:
-                self.reds.append((an.crib, self.red_open.pop(an.crib), t))
+                self.close_red(an.crib, t, "cleared")
         if show == "count" and prev not in (None, "count") and self.alarm is not None and not an.offline:
             self.alarm.yellow(an.crib)   # 黃燈：叮一聲（正在響紅燈警報時不叮）
         if show not in EVENT_TEXT or (prev is None and show != "empty"):
@@ -592,6 +600,11 @@ class Wall:
                 with self.lock:
                     ev["push"] = "sending"
                     self.version += 1
+
+    def close_red(self, crib, t, why):
+        """收掉一段紅燈（呼叫的人要拿著 self.lock）。"""
+        start, resumed = self.red_open.pop(crib)
+        self.reds.append((crib, start, t, why, resumed))
 
     def on_push_result(self, item, ok, dt, info):
         ev = item.get("event")
@@ -612,6 +625,9 @@ class Wall:
             if off:
                 an.lapses += 1
                 an.offline_since = self.clock.now()
+                with self.lock:   # 紅燈中離線：畫面上已經是紫燈，紅燈時段收在離線那一刻
+                    if an.crib in self.red_open:
+                        self.close_red(an.crib, an.offline_since, "offline")
                 if an.live.error and an.live.error.startswith("camera picture frozen"):
                     text = EVENT_TEXT["frozen"]
                 elif an.live.error:   # 判讀出錯是馬上離線，不是等 2 秒
@@ -625,6 +641,9 @@ class Wall:
             else:
                 dur = self.clock.now() - an.offline_since
                 an.offline_s += dur
+                with self.lock:   # 恢復後還是紅燈（燈號沒變，on_show 不會叫）：從恢復這一刻另開一段
+                    if an.show == "red":
+                        self.red_open.setdefault(an.crib, (self.clock.now(), True))
                 self.add_event("online", an.crib, f"{EVENT_TEXT['online']} after {dur:.1f} s")
         if self.pending_off and time.monotonic() - self.pending_off_at >= OFFLINE_GROUP_S:
             cribs, self.pending_off, self.pending_off_at = self.pending_off, [], None
@@ -669,12 +688,12 @@ class Wall:
         自動播完一輪不清，事件列表像真的護理站一樣一直往下記）。"""
         with self.lock:   # 重播時還在紅的床：紅燈到這裡結束
             now = self.clock.now()
-            self.reds += [(c, t, now) for c, t in self.red_open.items()]
-            self.red_open.clear()
+            for c in list(self.red_open):
+                self.close_red(c, now, "replay")
         self.clock.new_loop()
         for feed, an in self.cribs:
             feed.restart()
-            an.reset()
+            an.reset(keep_offline=True)   # 離線中的床繼續紫燈，等真的判讀完成才解除
         if clear:
             with self.lock:
                 self.events.clear()
@@ -866,19 +885,19 @@ class Wall:
         return canvas
 
     def red_report(self):
-        """紅燈時段：每次 (床, 開始, 結束)、同時最多幾床紅、前一次紅燈全部解除到下一床變紅最短幾秒（展演時鐘秒）。"""
+        """紅燈時段：每次 (床, 開始, 結束, 怎麼結束)、同時最多幾床紅、前一次紅燈全部解除到下一床變紅最短幾秒（展演時鐘秒）。
+        離線恢復後接著紅的那段（after_offline）不算「下一床變紅」：那是同一次紅燈被紫燈打斷。"""
         with self.lock:
             now = self.clock.now()
-            spans = sorted(self.reds + [(c, t, None) for c, t in self.red_open.items()], key=lambda x: x[1])
+            spans = sorted(self.reds + [(c, t, None, None, r) for c, (t, r) in self.red_open.items()], key=lambda x: x[1])
         most, gaps, last_end = 0, [], None
-        for i, (_, t0, t1) in enumerate(spans):
-            most = max(most, sum(1 for _, a, b in spans if a <= t0 < (b if b is not None else now)))
-            if last_end is not None and t0 > last_end:
-                gaps.append(t0 - last_end)
-            elif last_end is not None:
-                gaps.append(0.0)   # 重疊
+        for _, t0, t1, _, resumed in spans:
+            most = max(most, sum(1 for s in spans if s[1] <= t0 < (s[2] if s[2] is not None else now)))
+            if last_end is not None and not resumed:
+                gaps.append(max(t0 - last_end, 0.0))   # 重疊算 0
             last_end = max(last_end or 0.0, t1 if t1 is not None else now)
-        return {"reds": [{"crib": c, "start_s": round(a, 1), "end_s": round(b, 1) if b is not None else None} for c, a, b in spans],
+        return {"reds": [{"crib": c, "start_s": round(a, 1), "end_s": round(b, 1) if b is not None else None, "ended_by": why,
+                          **({"after_offline": True} if r else {})} for c, a, b, why, r in spans],
                 "red_max_at_once": most, "red_min_gap_s": round(min(gaps), 1) if gaps else None}
 
     def summary(self, started, wall_s):
@@ -1191,7 +1210,9 @@ def main():
           + (f"（最慢一次呼叫 {s['chip_call_max_ms']} ms）" if s['chip_call_max_ms'] else "") + "；"
           f"推播送出 {s['push']['sent']}、失敗 {s['push']['failed']}" + (f"、中位數 {s['push']['median_s']} 秒" if s['push']['median_s'] else ""))
     if s["reds"]:
-        print("紅燈：" + "、".join(f"{r['crib']} {r['start_s']:.1f}–" + (f"{r['end_s']:.1f}" if r['end_s'] is not None else "…")
+        print("紅燈：" + "、".join(("（恢復後）" if r.get("after_offline") else "") + f"{r['crib']} {r['start_s']:.1f}–"
+                                + (f"{r['end_s']:.1f}" if r['end_s'] is not None else "…")
+                                + {"offline": "（離線）", "replay": "（從頭播）"}.get(r["ended_by"], "")
                                 for r in s["reds"])
               + f"（展演時鐘秒）；同時最多 {s['red_max_at_once']} 床紅"
               + (f"；前一次紅燈解除到下一床變紅最短 {s['red_min_gap_s']} 秒" if s["red_min_gap_s"] is not None else ""))
