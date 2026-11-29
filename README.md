@@ -17,13 +17,13 @@ SIDS; it works alongside safe-sleep practice, not instead of it. The AI judges l
 | Part | Status |
 | --- | --- |
 | Per-crib pipeline: pose → face → mouth/nose check → 3-second alert | Runs on a laptop, with the pose model on the UGen300 or on the CPU; evaluated on doll videos, doll photos and real infant photos |
-| Second face detector, RetinaFace (v7, the main pipeline since 2026-11-27) | When v6 finds no uncovered face in a crib, RetinaFace (MobileNet v1, 640×480 input) looks again and the mouth/nose patch model checks what it finds. On the 31 held-out doll videos plus 3 nursery-camera videos it cuts the safe segments with a false alert from 14/51 to 6/51 (16 to 7 with everything on the chip) and still catches every danger v6 catches; on the photos it misses one more hidden face in each set (see Results). Runs on the UGen300 in the demo configuration (about 16 ms per call) |
+| Second face detector, RetinaFace (v7, the main pipeline since 2026-11-27) | When v6 finds no uncovered face in a crib, RetinaFace (MobileNet v1, 640×480 input) looks again and the mouth/nose patch model checks what it finds. On the 31 held-out doll videos plus 3 nursery-camera videos it cuts the safe segments with a false alert from 15/51 to 7/51 (16 to 7 with everything on the chip) and still catches every danger v6 catches; on the photos it misses one more hidden face in each set (see Results). Runs on the UGen300 in the demo configuration (about 16 ms per call) |
 | Mouth/nose patch model (v6; v7 builds on it) | Trained on one half of our own doll footage only; scored on the other half, on doll footage from a postpartum nursery's own camera and on real infant photos (see Results). During development it runs on the host CPU with ONNX Runtime (one thread, about 19 ms per face), so a retrained model needs no recompiling. **Also compiled for the Hailo-10H and runs on the UGen300** (set `FG_MOUTH_HEF`); the build we use has every layer in 16-bit (`model/mouth_F.hef`), and the demo configuration (`demo.live_view --chip`) runs it on the chip next to RTMO-m. With both on the chip, the 30 held-out doll videos give the CPU's counts except one extra false alert, which comes from RTMO-m. With only this model on the chip, the doll photos give the same counts, and SyRIP's 81 nursery-like photos get 1 more false alert (10 vs 9). Its speed cost depends on how the chip is shared: with each crib's thread sending its own frames it costs nothing measurable, but in the demo configuration (chip in a child process, one frame at a time) the chip is the bottleneck and the total drops from 21.1 frames per second with this model on the CPU to 16.2 with it on the chip (8 cribs, a face in every frame; see Hardware integration). The demo configuration ran 8 hours with 8 cribs without a USB disconnect |
 | Caregiving pause, empty-crib gray state | Prototype, tested on five per-crib doll clips from fixed cameras: one of ours (a normal pick-up) and four from two postpartum nurseries' own cameras. Two hand-held clips are left out, because this logic assumes a fixed camera. One known problem: on one nursery camera a danger was shown as an empty crib for 4.4 s |
-| VLM second check (Qwen2-VL-2B) | Works as a laptop GPU experiment. Hailo's precompiled HEF also runs on the UGen300 (about 1 s per question, in the same process as the pipeline), but there it calls every side face "not visible", so it is **not usable on the chip yet** (see Hardware integration) |
+| VLM second check (Qwen2-VL-2B) | Works as a laptop GPU experiment. Hailo's precompiled HEF also runs on the UGen300 (about 1 s per question, in the same process as the pipeline), but there it calls every side face "not visible", so it is **not usable on the chip yet**. Asked instead whether an adult's hand is in view during care, it answered well on doll footage, but each question holds up every crib for about 1 s, so it is not in the main pipeline (decided 2026-11-29; see Hardware integration) |
 | Pose model (RTMO-m) on the Hailo-10H | **Runs on the UGen300 inside the pipeline.** Plain 8-bit quantization lost too much accuracy, so we retrained the network to tolerate 8-bit (quantization-aware training). On all three test sets the results match the original float model on the CPU |
 | YuNet face model on the Hailo-10H | **Runs on the UGen300 inside the pipeline** (set `FG_YUNET_HEF`). Its scores differ from OpenCV's by about 0.02, so a few faces near the threshold flip (slightly more false alerts than on the CPU). With YuNet on the chip the USB link drops now and then; with one thread it recovers by itself in 1–3 s (see Hardware integration) |
-| On-chip speed and power | v7 (2026-11-28, same laptop and frames, RetinaFace on the chip as well): 14.3 frames per second for 8 cribs in the demo configuration and 18.9 with the mouth/nose model on the CPU; with 25 cribs and their 25 camera streams decoded on the same laptop, 14.3 one frame at a time and 18.7–21.8 when the chip takes 2–4 queued frames per call, short of the 25 that 1 frame per second per crib needs. Whether 25 cribs run stably for 8 hours is being tested. Earlier, v6 at 720p on a laptop host (i7-11800H), a face in every frame, stream decoding not included, frames per second for all cribs together: 7.9 with everything on the CPU; 27.4 with RTMO-m on the chip and each crib's thread sending its own frames (3.5×), a wiring that drops off USB (twice within 2 minutes in one run); 16.2 in the demo configuration (chip in a child process, one frame at a time, RTMO-m and the 16-bit mouth/nose build on the chip), where the chip is the bottleneck. At the 5 frames per second per crib we evaluate at that is 1, 5 and 3 cribs; at 1 frame per second 7, 27 and 16. On the doll videos, 1 frame per second per crib gives the same results as 5 in every situation (alarms up to 0.8 s later); 0.5 starts to miss (see below). With 25 cribs, the chip taking up to 4 queued frames per call, and the 25 camera streams decoded on the same laptop in hardware, the total is 24.1 frames per second, just under 1 per crib, with the mouth/nose model on the chip (23.4 with it on the CPU); that batching dropped off USB 5 times in a one-hour test (recovered each time), while one frame at a time has run 34 hours without a drop. Power: not measured yet (the UGen300 does not report it) |
+| On-chip speed and power | v7 (2026-11-28, same laptop and frames, RetinaFace on the chip as well): 14.3 frames per second for 8 cribs in the demo configuration and 18.9 with the mouth/nose model on the CPU; with 25 cribs and their 25 camera streams decoded on the same laptop, 14.3 one frame at a time and 18.7–21.8 when the chip takes 2–4 queued frames per call, short of the 25 that 1 frame per second per crib needs. In long runs with RetinaFace on every frame (the worst case), one frame at a time held 12 cribs at 1 frame per second each without a restart in two runs of about 2.5 hours each (4.9 hours in all); 16 cribs need 2 frames per chip call, and that restarted the chip process 1.5 times an hour (see Hardware integration). Earlier, v6 at 720p on a laptop host (i7-11800H), a face in every frame, stream decoding not included, frames per second for all cribs together: 7.9 with everything on the CPU; 27.4 with RTMO-m on the chip and each crib's thread sending its own frames (3.5×), a wiring that drops off USB (twice within 2 minutes in one run); 16.2 in the demo configuration (chip in a child process, one frame at a time, RTMO-m and the 16-bit mouth/nose build on the chip), where the chip is the bottleneck. At the 5 frames per second per crib we evaluate at that is 1, 5 and 3 cribs; at 1 frame per second 7, 27 and 16. On the doll videos, 1 frame per second per crib gives the same results as 5 in every situation (alarms up to 0.8 s later); 0.5 starts to miss (see below). With 25 cribs, the chip taking up to 4 queued frames per call, and the 25 camera streams decoded on the same laptop in hardware, the total is 24.1 frames per second, just under 1 per crib, with the mouth/nose model on the chip (23.4 with it on the CPU); that batching dropped off USB 5 times in a one-hour test (recovered each time), while one frame at a time has run 34 hours without a drop. Power: not measured yet (the UGen300 does not report it) |
 | Real nursery footage | None yet; a silent pilot needs ethics (IRB) approval first |
 
 ## How it works
@@ -70,12 +70,18 @@ Each step and where it lives in the code:
    an alert, and the evaluation checks that no caught danger is lost. `pipeline/infant_face_v7.py`; the crib-level rule
    is `v7_slot` in `pipeline/crib_detect.py` (`MAIN_MODE`)
 6. **Per-crib state machine.** `AlertState` raises an alert after 3 s hidden and clears it after 2 s visible; a visible
-   face must last 1 s before it resets the timer, so one false face does not restart the count. `CribState` pauses the
-   timer while an adult's hand moves at the crib edge, and turns an empty crib gray when it matches the crib's empty
-   reference photo. Motion never clears an alert that is already sounding. `Liveness` turns a crib purple ("offline,
-   check this crib in person") when no judgment has finished for 2 s or the last one failed, instead of leaving the
-   last light (possibly green) on screen; when judgments come back after a gap, motion seen before the gap is
-   discarded and the gap counts as hidden, so a covered face turns red at once. `pipeline/crib_state.py`
+   face must also last 2 s before it resets the timer (1 s until 2026-11-29), so a brief false face does not restart
+   the count. `CribState` pauses the timer while an adult's hand moves at the crib edge, and turns an empty crib gray
+   when it matches the crib's empty reference photo. Motion never clears an alert that is already sounding.
+   `Liveness` turns a crib purple ("offline, check this crib in person") when no judgment has finished for 2 s or the
+   last one failed, instead of leaving the last light (possibly green) on screen; `FreezeCheck` does the same when the
+   camera picture stops changing (every pixel identical for 3 s, outside the camera's time-stamp overlay, which the
+   crib file marks as `osd_x0..osd_y1`). When judgments come back after a gap, motion seen before the gap is
+   discarded and the gap counts as hidden, so a covered face turns red at once. The one exception: if an adult was
+   moving at the crib when a gap of at most 5 s began, the crib stays "adult at the crib" for 1.5 s after judging
+   resumes, so a short slowdown during care does not end in a red light. The cost: if the adult left and the face was
+   covered during that gap, the red light comes later than without the gap (in a replay on nursery-camera doll
+   videos, at most 6.2 s later at 5 frames per second and 7 s at 1). `pipeline/crib_state.py`
 7. **Second check (Stage II).** A small vision-language model looks at the head end of the crib and answers "Can you see
    the baby's nose and mouth?". It can raise a yellow "please look", or rank red alerts, but never cancel one: its answer
    flips on 20–35% of near-identical frames. `experiments/vlm_spike.py`. It is not in the main pipeline; the mouth/nose
@@ -171,13 +177,14 @@ whether the face can be seen.
 
   | v6, second version | Everything on the CPU | RTMO-m and mouth/nose model on the UGen300 |
   | --- | --- | --- |
-  | Doll videos not trained on (31 + 3 nursery-camera), crib mode: danger caught / safe with a false alert / blind spot alerted | 43/44, 14/51, 16/17 | 43/44, 16/51, 16/17 |
+  | Doll videos not trained on (31 + 3 nursery-camera), crib mode: danger caught / safe with a false alert / blind spot alerted | 44/44, 15/51, 16/17 | 44/44, 16/51, 16/17 |
   | Doll photos not trained on (110 dolls): hidden alerted / visible with a false alert | 62/68, 4/39 | 62/68, 4/39 (mouth/nose model only on the chip) |
   | SyRIP nursery-like supine, face visible (81): false alerts | 7 | 8 (mouth/nose model only on the chip) |
   | SyRIP all postures, face visible (537): false alerts; hidden (72): alerted | 150, 72/72 | 157, 72/72 (mouth/nose model only on the chip) |
 
-  The first version on the same 34 videos: 43/44, 13/51, 14/17. The two extra false alerts on the chip are both on side
-  faces in one video from the department-store shoot, the same video where RTMO-m on the chip changed a segment before.
+  The first version on the same 34 videos: 44/44, 14/51, 14/17. Danger counts here and below use the nursery-camera
+  labels corrected on 2026-11-29 (see Results); before, every column read 43/44. The extra false alert on the chip is a side face in one
+  video from the department-store shoot, the same video where RTMO-m on the chip changed a segment before.
 
   **RetinaFace for v7 (2026-11-27).** Hailo's Model Zoo ships `retinaface_mobilenet_v1` as a 736×1280 TFLite file and
   a compiled HEF (38 ms per call on our UGen300), but an upright crib crop is at most 640 px on its long side, so most
@@ -191,7 +198,7 @@ whether the face can be seen.
 
   | Test (not trained on) | CPU v6 | CPU v7 | UGen300 v6 | UGen300 v7 |
   | --- | --- | --- | --- | --- |
-  | Doll videos (31 + 3 nursery-camera), crib mode: danger caught / safe with a false alert / blind spot alerted | 43/44, 14/51, 16/17 | 43/44, **6/51**, 16/17 | 43/44, 16/51, 16/17 | 43/44, **7/51**, 16/17 |
+  | Doll videos (31 + 3 nursery-camera), crib mode: danger caught / safe with a false alert / blind spot alerted | 44/44, 15/51, 16/17 | 44/44, **7/51**, 16/17 | 44/44, 16/51, 16/17 | 44/44, **7/51**, 16/17 |
   | Doll video from another postpartum nursery's own camera: danger caught / safe with a false alert | 4/4, 1/5 | 4/4, 0/5 | 4/4, 1/5 | 4/4, 0/5 |
   | Doll photos, batch 1 (110 dolls, per doll): hidden alerted / visible with a false alert | 62/68, 4/39 | 61/68, 3/39 | 61/68, 4/39 | 61/68, 3/39 |
   | SyRIP nursery-like supine, face visible: false alerts | 7 of 81 | 6 of 81 | 9 of 80 | 6 of 80 |
@@ -319,12 +326,14 @@ whether the face can be seen.
     re-scored the 30 doll videos v6 was not trained on, keeping every k-th of the stored 5 fps per-frame decisions
     (each frame is judged on its own, so this equals running at 5/k fps) and trying every starting frame. At 1
     frame per second or more, every situation matched 5 fps: dangers caught 34/35, yellow-light cases 10/13, false
-    alerts on safe segments 9–10 of 38–40 (10/40 at 5 fps); alarms came a median 0.4 s and at most 0.8 s later. At
+    alerts on safe segments 9–10 of 38–40 (10/40 at 5 fps; this was v6 with the 1 s reset of 2026-11-25); alarms came a
+    median 0.4 s and at most 0.8 s later. At
     0.5 frames per second some starting frames miss 2 yellow-light cases and alarms come up to 2.8 s later. These
     are dolls, mostly lying still; moving babies have not been tested at lower frame rates.
   - **Caregiving pause and empty crib at 1 frame per second** (2026-11-26, `docs/影片測試結果.md` §3h): this logic
     compares consecutive judged frames, so we re-scored it with every starting frame. On the three clips from a
-    postpartum nursery's own camera it matched 5 fps: 9/10 dangers caught, 0–3% of clean frames taken for a
+    postpartum nursery's own camera it matched 5 fps: 9/10 dangers caught (with the labels corrected
+    on 2026-11-29, v7 catches 10/10 at both rates), 0–3% of clean frames taken for a
     caregiver (1–2% at 5 fps), and the empty-crib spans with a reference photo still ended gray. A clip from another
     nursery's own camera (19 minutes, staff in cleanroom suits placing the doll) also matched: 4/4 dangers, 1–2% of
     clean frames taken for a caregiver (0% at 5 fps). Our two hand-held clips are left out: there the camera moves
@@ -392,8 +401,27 @@ whether the face can be seen.
   (on 2026-11-26 all 25 kept up), so the totals may be slightly low. No configuration reaches the 25 frames per
   second that 25 cribs need at 1 frame per second each. On the doll videos, 0.72 frames per second per crib still
   caught every danger that 5 caught, with alarms a median 1.0 s and at most 2.2 s later (`fps_sweep --rates`); these
-  are dolls, mostly lying still. Eight-hour runs with 25 cribs (batches of 4 and of 2) and with the demo
-  configuration were in progress when this was written.
+  are dolls, mostly lying still.
+
+  Long runs on 2026-11-28/29 (v7 with RetinaFace on every frame, all three models on the chip in the child process,
+  the laptop decoding the cribs' 1080p streams at the same time, `outputs/hailo/scripts/soak_chip.py --mode v7max`;
+  details in `hailo/結果.md` "v7 長時間測試"):
+
+  | Cribs, frames per chip call | Hours | Frames per second (per crib) | Chip process restarts | Longest gap for one crib |
+  | --- | --- | --- | --- | --- |
+  | 25, up to 4\* | 8 | 20.2 (0.81) | 76 | 14.0 s |
+  | 25, up to 2\* | 5.4 | 17.6 (0.70) | 9 | 4.8 s |
+  | 8, 1 (demo) | 5 | 12.9 (1.6) | 1 | 3.3 s |
+  | 25, 1 | 3.4 | 13.0 (0.52) | 0 | 4.1 s |
+  | **12, 1** (run twice) | 2.5 + 2.4 | **13.1 (1.09)** | **0** | **1.8 s** |
+  | 16, up to 2 | 2 | 17.8 (1.11) | 3 | 3.9 s |
+
+  \*With the older chip timeout (the child waited 10 s for the chip; 1 s since 2026-11-28 15:03). No run judged a
+  frame differently from the single-threaded reference. So the demo configuration holds 12 cribs at 1 frame per
+  second each: in two runs (2.5 and 2.4 hours, 4.9 in all) no crib went more than 2 s without a judgment. 16 cribs
+  at 1 frame per second need 2 frames per call, and each of its 3 restarts left every crib 2–4 s without a judgment
+  (a brief purple light). These are runs of 2–8 hours on one laptop with one video standing in for every crib, not
+  nights in a nursery.
 - **USB disconnects and recovery:** now and then the UGen300 drops off USB and comes back by itself
   (`HAILO_COMMUNICATION_CLOSED`; Windows logs each drop as Kernel-PnP event 1010 for `USB\VID_0B05&PID_1D6F`, and the
   log matches every disconnect our scripts saw). With YuNet on the chip it happens every few minutes with 8 cribs
@@ -416,18 +444,20 @@ whether the face can be seen.
   deadlock inside pyHailoRT (its completion callbacks need the GIL that `VDevice.release()` holds), and one overnight
   run hung that way. So for several cribs the chip runs in a child process (`hailo/chip_process.py`,
   `FG_CHIP_PROCESS=1`): on any chip error the child exits, the main process starts a new one (about 1.5 s to reopen the
-  device and models) and resends the batch, and a child that stops answering is killed after 12 s. By default the
+  device and models) and resends the batch, and a child that stops answering is killed after 2 s (12 s until
+  2026-11-28). By default the
   child takes one frame at a time (21.6 frames per second for 8 cribs, about 2.7 per crib). With `FG_CHIP_BATCH=4` the
   frames queued by several cribs go to the chip together through shared memory: 28.8 frames per second, outputs
   bit-identical to one frame at a time, and in 8 hours with 8 cribs (818,407 frames) all 5 disconnects were recovered
   with no errors and no crib went more than 1.9 s without a judgment. With F on the chip as well and 25 cribs,
   batches of 4 dropped 5 times in one hour (2026-11-26, 103,142 frames, a median of 28.8 frames per second): each
   time the child was back within 2 s with no error, but one crib went 3.6 s without a judgment, past the 2 s offline
-  threshold. A child that hangs (simulated by suspending it)
-  costs 13.5 s. The live view shows those gaps as a purple "offline" light (`crib_state.Liveness`, 2 s without a
-  judgment). Tested on the chip with `demo.live_view --fault hang@86 kill@105`: the hung child turned the crib purple
-  2 s after the last judgment and the light came back 11.8 s later; the killed child was back within 2 s, under the
-  offline threshold. Until 2026-11-28 a frame caught in a disconnect could come back with outputs the chip never
+  threshold. The live view and the wall show those gaps as a purple "offline" light (`crib_state.Liveness`, 2 s
+  without a judgment). Tested on the chip with the 8-crib wall (`demo.live_wall --chip --fault`, two hangs and two
+  kills, 2026-11-29): a hung child (simulated by suspending it) was restarted after 2–3 s without an answer, the
+  restart took about 3.2 s, and the cribs were purple for 3.9–5.6 s (each crib at most 7.6 s without a judgment); a
+  killed child was restarted at once and the cribs were purple for 1.9–2.5 s. No extra red light came up (7, as
+  without faults). With the 12 s timeout used until 2026-11-28, a hang cost about 13.5 s. Until 2026-11-28 a frame caught in a disconnect could come back with outputs the chip never
   wrote (zeros, or the previous frame's values in shared memory); the mouth/nose model reads zero logits as 0.50,
   which counts as visible. `hailo/hailo_infer.py` now fills the outputs with NaN before each job, checks every
   completion and raises when a job failed or left an output unwritten, so the frame is resent instead. Killing the
@@ -447,8 +477,14 @@ whether the face can be seen.
   side faces as visible (chosen on other clips), Qwen3-VL-2B (512×288 input, 16-bit activations), or a small trained
   classifier instead. Asking once every 5 s cost about 17% throughput with one crib and nothing measurable with 4–8;
   asking back to back stalls the pipeline completely, so the VLM can only be asked about the cribs in doubt.
+  On 2026-11-29 we also loaded it into the demo configuration's chip process next to all three models (the child
+  process takes 23 s to start instead of 2.2 s). With 8 cribs and a question every 10 s the answers were the same as
+  when it runs alone and the total dropped 10% (12.6 to 11.3 frames per second), but each 1.03 s question holds up
+  every crib, so a crib went just past the 2 s offline threshold (at most 2.2 s) about 12 times an hour. We therefore
+  keep the VLM out of the main pipeline for now (decided 2026-11-29).
 - **Why the 10H:** its 8 GB of memory lets a 2B vision-language model sit on the same USB accelerator as the detectors
-  (measured: Qwen2-VL-2B loads and runs next to RTMO-m; its accuracy is the open problem, see above).
+  (measured: Qwen2-VL-2B loads and runs next to RTMO-m, and next to all three models in the demo configuration; its
+  accuracy and the 1 s it holds up the other cribs are the open problems, see above).
   USB is enough bandwidth for small crops at 1 frame per second per crib, and it plugs into an ordinary PC.
 - **CPU baseline** (`evaluation/bench_multistream.py`, Intel i7-11800H): the full pipeline takes about 170–190 ms per frame,
   so one laptop handles about 8 cribs at 1 FPS. 70–80% of that is the pose model, which is the part we moved to the NPU.
@@ -477,9 +513,9 @@ Second version of the mouth/nose model (2026-11-26, see "Second version" above),
 
 | Test | v3 + crib mode | v4 + crib mode | v6 + crib mode | **v7 + crib mode** |
 | --- | --- | --- | --- | --- |
-| Doll videos, held-out half (31 videos): danger segments caught / safe segments with a false alert | 34/34, 13/45 | 34/34, 15/45 | 34/34, 14/45 | 34/34, **6/45** |
+| Doll videos, held-out half (31 videos): danger segments caught / safe segments with a false alert | 34/34, 14/45 | 34/34, 17/45 | 34/34, 15/45 | 34/34, **7/45** |
 | Same 31 videos: nose and mouth uncovered but turned away from the camera, alerted | 11/13 | 11/13 | 12/13 | 12/13 |
-| Doll videos recorded on a postpartum nursery's own per-crib camera (3 videos; that doll and camera were never trained on): caught / false alert | 3/10, 0/6 | 8/10, 0/6 | 9/10, 0/6 | 9/10, 0/6 |
+| Doll videos recorded on a postpartum nursery's own per-crib camera (3 videos; that doll and camera were never trained on; labels corrected 2026-11-29, see below): caught / false alert | 3/10, 0/6 | 9/10, 0/6 | 10/10, 0/6 | 10/10, 0/6 |
 | Same 3 videos: nose and mouth uncovered but turned away from the camera (the centre wants a reminder), alerted | 1/4 | 1/4 | 4/4 | 4/4 |
 | Doll photos, batch 1 (per doll, no crib mode): hidden and alerted / visible with a false alert | 59/68, 2/39 | 62/68, 2/39 | 62/68, 4/39 | 61/68, 3/39 |
 | Real infant photos (SyRIP), nursery-like subset (81 found): false alerts | 5 | 8 | 7 | 6 |
@@ -487,14 +523,22 @@ Second version of the mouth/nose model (2026-11-26, see "Second version" above),
 | SyRIP, nose and mouth hidden (72): alerted | 71 | 71 | 72 | 71 |
 | SyRIP, every posture, nose and mouth visible (537): false alerts | 6.0% | 10.4% | 27.9% | 23.3% |
 
-The first version of the mouth/nose model with v6 on the same held-out data: 34/34 and 13/45, 11/13; nursery camera
-9/10, 0/6, 3/4; SyRIP 9 of 81. We adopted v7 on 2026-11-27 for its fewer false alerts on the doll videos with no
+The first version of the mouth/nose model with v6 on the same held-out data: 34/34 and 14/45, 11/13; nursery camera
+10/10, 0/6, 3/4; SyRIP 9 of 81. We adopted v7 on 2026-11-27 for its fewer false alerts on the doll videos with no
 caught danger or blind spot lost; the photo and SyRIP numbers for v7 were measured on 2026-11-28, and on the chip it
 behaves the same (see "RetinaFace for v7" above).
 
+On 2026-11-29 we corrected the labels of the 3 nursery-camera videos. A segment is only labelled where no hand is in
+view, but 14 of their 48 segment boundaries still had a caregiver's hand (or the cot being pushed) in the frame. We
+checked every boundary frame by frame, picking frames by position without looking at any model's output, and moved
+each of the 14 to the last (or first) frame without hands. One result changed, the same way for every version from
+v4 on: a swaddled, prone segment whose old end included 6.5 s of a caregiver turning the doll face-up now counts as
+caught. Before the correction the row above read 3/10, 8/10, 9/10 and 9/10 (first version 9/10). The correction was
+made after seeing results; the chip gives the same counts before and after.
+
 - On the nursery camera v6 adds a swaddle beside the face that covers the mouth (23% of frames judged hidden with v4,
-  94% with v6) and two side-lying, slightly face-down segments. Its one miss is a prone segment (96% of frames hidden,
-  but not alerting at the segment's last moment; v4 misses it too).
+  94% with v6) and two side-lying, slightly face-down segments. With the corrected labels it misses none; the swaddled, prone segment (96% of frames hidden) is the one
+  v3 still misses.
 - 24 of the 31 held-out videos show the same doll and crib as training videos, posed again; the five 11/17 videos use
   the same doll model in a different cot. Most remaining false alerts come from the face detector, not the mouth/nose
   model: side faces it does not find at all, or landmarks placed on the cheek. In the training half, 85 of the 153
@@ -515,7 +559,7 @@ behaves the same (see "RetinaFace for v7" above).
 | Doll photos (114 photos, 185 dolls, scored per doll) | Face-down 25/25 alerted; 4.4% false alerts; crib mode lifts alert recall from 62% to 90% |
 | Doll videos (6 videos, 3-second rule, crib mode) | 1 FPS per crib: 28/36 danger segments caught (78%), 7/40 safe segments with a false alert; 5 FPS: 29/36 and 8/40. Five segments where the mouth and nose are uncovered but out of the camera's view (side-lying facing away, prone with the head turned) are listed apart and not scored; the system alerted on 3 of them |
 | Per-crib doll clips (2 videos, one camera per crib) | 3/7 caught, 0/7 false alerts; misses include an ear taken for a face |
-| Caregiving pause and empty crib (prototype) | On our own fixed-camera clip, a normal pick-up (11/08 batch), the light never turns red, where the plain 3-second rule rang for about 49 s (two hand-held clips are left out). On another nursery's own camera (1 clip, v6): 4/4 dangers caught, no false alerts, the empty-crib span ends gray (red for 3 s instead of 50 s), but one danger segment was shown as empty for 4.4 s. On a postpartum nursery's own camera (3 clips, v6): 3 of the 4 empty-crib spans end gray (the fourth has no empty-crib photo), 9/10 dangers caught, no false alerts, and the same at 1 frame per second |
+| Caregiving pause and empty crib (prototype) | On our own fixed-camera clip, a normal pick-up (11/08 batch), the light never turns red, where the plain 3-second rule rang for about 49 s (two hand-held clips are left out). On another nursery's own camera (1 clip, v6): 4/4 dangers caught, no false alerts, the empty-crib span ends gray (red for 3 s instead of 50 s), but one danger segment was shown as empty for 4.4 s. On a postpartum nursery's own camera (3 clips, v6): 3 of the 4 empty-crib spans end gray (the fourth has no empty-crib photo), 9/10 dangers caught (with the labels corrected on 2026-11-29, v7 catches 10/10), no false alerts, and the same at 1 frame per second |
 | 11/08 batch: another doll at home, mostly dim (6 per-crib videos, 33 photos; also the classifier's training data) | Videos, 1 FPS: crib mode 4/8 danger segments caught, 1/15 false alerts; with the mouth-skin check (v4) 7/8 and 1/15 (one uncovered side-lying segment out of the camera's view is listed apart). Misses are a cover over the mouth with the eyes showing. Photos: face-down 5/5, but a white collar over the mouth 0/5 even with v4 |
 | VLM second check (laptop GPU, 2 unseen clips) | Safe vs dangerous head crops AUC 0.98; found all 13 frames the detector missed, at the cost of 9 extra look requests on safe frames |
 | VLM second check on the UGen300 (same 2 clips) | Not usable yet: input fixed at 336×336 and no probabilities. On head crops it still finds all 13 missed frames but would ask for a look on 26 of 38 safe frames (all 21 side faces) |
@@ -593,10 +637,12 @@ uv run python -m evaluation.eval_video IMG_8735 --cctv daycare --fps 1    # resu
 ```bash
 uv run python -m demo.live_view IMG_8432 --start 80   # live judgement on a laptop, at the video's own speed (v7; --mode v6_slot or v3_slot without those models)
 uv run python -m demo.live_view IMG_8432 --start 80 --fault error@90   # test the offline light: 5 s of failed judgments
+uv run python -m demo.live_view IMG_8432 --start 80 --fault freeze@90  # test the frozen-picture check: the picture stops for 8 s
 uv run python -m demo.live_view IMG_8432 --start 80 --chip   # demo configuration: RTMO-m, the mouth/nose model and RetinaFace on the UGen300 (needs the HEFs and pyHailoRT, see below)
 uv run python -m demo.live_wall --chip                # finals demo: 8 pre-recorded per-crib doll videos judged live at once (demo/wall_playlist.json)
 FG_NTFY_TOPIC=<topic> uv run python -m demo.live_wall --chip --fullscreen   # the same, with red alerts pushed to a phone
-uv run python -m demo.live_wall --chip --no-window --no-push --duration 36000   # overnight run, per-crib rates logged every minute
+uv run python -m demo.live_wall --chip --no-window --no-push --duration 600   # 10-minute check without a window, per-crib rates logged every minute
+uv run python -m demo.live_wall --chip --fault hang@60 kill@120   # test the purple light on the wall: hang, then kill, the chip process
 FG_NTFY_TOPIC=<topic> uv run python -m demo.ntfy_push --repeat 3   # time three test pushes to the phone
 uv run python -m demo.demo_render IMG_8432 --start 80 --end 112   # single crib: camera + light + reasons
 uv run python -m demo.demo_render --grid              # nurse-station mock-up (8 cribs)
@@ -612,10 +658,22 @@ committed: anyone who knows it can read and post. Offline (purple) cribs are not
 that). On an iPhone, test pushes arrived within about 2.4 s of sending, including the time to press a key when the
 phone buzzed (2026-11-28).
 
+The wall also sounds on the laptop: a head nurse we interviewed told us nurses do not use phones on shift and watch
+the station screen and computer instead. When a crib turns red it plays a beep and "Crib 3, nose and mouth hidden." in
+English, then a beep and the same sentence in Chinese, and then stays quiet until that crib turns red again; several
+new reds queue up one crib at a time, and a crib that clears before its turn is skipped. A yellow light plays one soft
+chime unless a red alarm is playing, and offline (purple) is silent (`demo/alarm_sound.py`; offline Windows voices, so nothing goes over the
+network).
+`--voice en|zh|off` (default both: English, then Chinese; en or zh says both plays in one language; off keeps the beeps
+without speech), `--alarm-gap` (seconds of silence between plays, also between queued cribs; default 1), `--no-chime`
+and `--no-sound` (no sound at all) change this.
+`--display-fps` (default 15) sets how often the wall redraws: redrawing competes with judging for the CPU.
+
 The clickable nurse-station prototype is `demo/ui/index.html`: open it in a browser, no server needed. Without exported
 data it uses the synthetic sample in `demo/ui/sample/`. The ⚡ button simulates a chip fault (the recorded lights contain
-no real one): after 2 s every crib turns purple ("offline") with a banner, after 13.5 s (the 12 s timeout plus about
-1.5 s to restart the chip) the lights come back, and anything that changed during the gap shows only then, as it would
+no real one): after 2 s every crib turns purple ("offline") with a banner, after 6.5 s (on the 8-crib wall a hung
+chip process is restarted after 2–3 s without an answer and the restart takes about 3.2 s; measured 2026-11-29) the
+lights come back, and anything that changed during the gap shows only then, as it would
 in the real system. A red alert raised before the fault stays up through the gap.
 
 ### HEF compilation (Hailo Dataflow Compiler)
@@ -742,8 +800,8 @@ pipeline/       the per-crib pipeline (the part that runs on the edge box)
   crib_detect.py      one frame: are the nose and mouth visible in each crib (crib mode; MAIN_MODE = v7_slot)
   crib_state.py       per-crib state machine: 3-second alert, caregiving pause, empty crib, offline
 evaluation/     evaluation scripts and their helpers (label loading, simulated night view, simulated CCTV footage)
-demo/           demo renderer, live laptop view, 8-crib live wall with phone push (live_wall.py, ntfy_push.py),
-                clickable nurse-station UI (ui/)
+demo/           demo renderer, live laptop view, 8-crib live wall with phone push and alarm sound (live_wall.py,
+                ntfy_push.py, alarm_sound.py; wall_clips.py converts the wall's 4K clips), clickable nurse-station UI (ui/)
 experiments/    earlier versions (v1, v2) and exploratory spikes kept for comparison, including the VLM second check
                 (vlm_spike.py), the training scripts of the mouth/nose patch model (mouth_patch_*.py) and the
                 earlier head-crop classifier (airway_crops.py, airway_train.py)
@@ -776,12 +834,14 @@ docs/           technical write-up and test reports (Chinese)
 - The demo configuration runs the patch model's 16-bit build and RetinaFace on the Hailo-10H. With v6 it ran 8 hours
   with 8 cribs without a USB disconnect (as did the 8-bit build), but that is one night on one laptop, not a
   guarantee. In the demo configuration the chip is the bottleneck (14.3 frames per second for 8 cribs together with
-  v7 on our laptop), which is about 3 cribs at the 5 frames per second we evaluate at, or 14 at 1 frame per second.
+  v7 on our laptop), which is about 3 cribs at the 5 frames per second we evaluate at, or 14 at 1 frame per second
+  (12 ran twice, 4.9 hours in all, without a restart with RetinaFace on every frame, the worst case).
 - A baby lying prone with the head turned sideways keeps the mouth visible, so the light stays green.
 - Night (IR) footage is only simulated, and grayscale raises false alerts.
 - The UGen300 drops off USB now and then (every few minutes with YuNet on the chip under load; a few times a night
   when several cribs' frames are on the chip at once, and 5 times in one hour with batches of 4, F and 25 cribs; none
-  in 34 hours one frame at a time), and we do not know why. With the chip in a child process (`FG_CHIP_PROCESS=1`) the pipeline
+  in 34 hours one frame at a time with one or two models on the chip, and once in 13.3 hours with all three), and we
+  do not know why. With the chip in a child process (`FG_CHIP_PROCESS=1`) the pipeline
   recovers by itself in 1–2 s, and gaps over 2 s show as a purple "offline" light. The live view shows that light on
   real judgments; the nurse-station prototype shows it only for a simulated fault. It is not pushed to the nurse's
   phone; only red alerts are.

@@ -15,8 +15,10 @@ VLM 不即時跑（筆電 GPU 在另一個虛擬環境），畫面上不顯示 V
     uv run python -m demo.live_view IMG_8432 --start 80 --fault error@90          # 測離線狀態（紫燈）：第 90 秒起判讀出錯 5 秒
     uv run python -m demo.live_view IMG_8432 --start 80 --chip                    # 決賽展演的設定：RTMO、口鼻模型、RetinaFace 在 UGen300（CHIP_FINALS）
     uv run python -m demo.live_view IMG_8432 --start 80 --chip --fault hang@90 kill@105   # 測晶片卡住、當掉時的紫燈
+    uv run python -m demo.live_view IMG_8432 --start 80 --fault freeze@90         # 測畫面凍結：第 90 秒起送去判讀的畫面卡住 8 秒
 錄螢幕：Windows 按 Win+Alt+R（Xbox Game Bar）或用 OBS。
 離線（紫燈）：判讀出錯、或超過 2 秒沒判讀完（晶片斷線重開、卡住）就不顯示最後的燈號，見 crib_state.Liveness。
+畫面凍結（扣掉時間浮水印、連續 3 秒每個像素都一樣，crib_state.FreezeCheck）也一樣顯示紫燈；浮水印範圍讀床位檔的 osd_* 欄。
 """
 
 import argparse
@@ -189,8 +191,9 @@ def parse_faults(specs):
     return sorted(out)
 
 
-FAULTS = ("error", "kill", "hang")
+FAULTS = ("error", "kill", "hang", "freeze")
 ERROR_S = 5   # --fault error：判讀連續出錯幾秒
+FREEZE_TEST_S = 8   # --fault freeze：送去判讀的畫面卡在同一幀幾秒（螢幕上的影片照常播）
 
 
 class Analyzer(threading.Thread):
@@ -200,8 +203,10 @@ class Analyzer(threading.Thread):
     離線（crib_state.Liveness）：判讀出錯、或超過 2 秒沒有判讀完（晶片斷線重開、卡住），latest() 就給紫色的離線畫面，
     不給最後一次的燈號；下一次判讀成功自己恢復。"""
 
-    def __init__(self, args, doll, slots, rots, run_pose, det, det_v5, feat, ctx, size, cam_box, scale):
+    def __init__(self, args, doll, slots, rots, run_pose, det, det_v5, feat, ctx, size, cam_box, scale, osd=None):
         super().__init__(daemon=True)
+        self.freeze = crib_state.FreezeCheck(osd)   # 畫面凍結 → 跟離線一樣（osd＝床位檔的時間浮水印範圍）
+        self.freeze_until, self.held = -1.0, None    # --fault freeze
         self.args, self.doll, self.slots, self.rots = args, doll, slots, rots
         self.run_pose, self.det, self.det_v5, self.feat, self.ctx = run_pose, det, det_v5, feat, ctx
         self.size, self.cam_box, self.scale = size, cam_box, scale
@@ -225,6 +230,9 @@ class Analyzer(threading.Thread):
             print(f"[故障測試] 影片 {t:.1f} 秒：{kind}", flush=True)
             if kind == "error":
                 self.error_until = at + ERROR_S
+                continue
+            if kind == "freeze":
+                self.freeze_until, self.held = at + FREEZE_TEST_S, None
                 continue
             import hailo.chip_process as cp
             if cp._proc is None:
@@ -288,13 +296,23 @@ class Analyzer(threading.Thread):
             tic = time.perf_counter()
             try:
                 self.inject_fault(t)
-                result, _, faces = crib_detect.detect(self.run_pose, self.det, self.det_v5, frame, self.slots, self.rots,
-                                                      mouth=self.args.mouth, retina=self.args.retina)
+                if t < self.freeze_until:   # --fault freeze：送去判讀的畫面卡在同一幀
+                    self.held = frame if self.held is None else self.held
+                    frame = self.held
+                frozen = self.freeze.update(frame, t)
+                if not frozen:
+                    result, _, faces = crib_detect.detect(self.run_pose, self.det, self.det_v5, frame, self.slots, self.rots,
+                                                          mouth=self.args.mouth, retina=self.args.retina)
             except Exception as e:   # 晶片重開、重送之後還是失敗等：這床離線，等下一幀再試；狀態機不動
                 self.live.fail(e)
                 self.errors += 1
                 if self.errors <= 3 or self.errors % 50 == 0:
                     print(f"[判讀出錯 {self.errors}] 影片 {t:.1f} 秒：{type(e).__name__}: {str(e)[:100]}", flush=True)
+                with self.cond:
+                    self.busy = False
+                continue
+            if frozen:   # 畫面凍結：跟離線一樣，不判讀、狀態機不動；畫面又動了，下一次判讀照離線恢復接回去
+                self.live.fail(f"camera picture frozen: no change for {crib_state.FREEZE_S:g} s or more")
                 with self.cond:
                     self.busy = False
                 continue
@@ -314,7 +332,7 @@ class Analyzer(threading.Thread):
             self.count += 1
             since = self.ctx.alarm.since_hidden
             row = {"hidden": hidden, "count": t - since if since is not None else 0.0,
-                   "adult": self.ctx.last_motion is not None and t - self.ctx.last_motion < crib_state.CARE_HOLD,
+                   "adult": self.ctx.adult(t),
                    "matches": diff is not None and diff < crib_state.EMPTY_TH}
             panel = draw_panel(self.size, self.cam_box, show, row, self.metrics(t), self.args)
             boxes = [tuple(int(v * self.scale) for v in f[:4]) for f in faces]
@@ -341,7 +359,8 @@ def main():
                          "v6_slot 不用 RetinaFace；都沒有的話用 v3_slot）")
     ap.add_argument("--fault", nargs="*", metavar="種類@秒",
                     help="測試離線狀態：影片第幾秒製造故障，可以給好幾個。error＝判讀連續出錯 5 秒（不用晶片）；"
-                         "kill＝砍掉晶片子程序；hang＝暫停晶片子程序（後兩個要 FG_CHIP_PROCESS=1）")
+                         "kill＝砍掉晶片子程序；hang＝暫停晶片子程序（這兩個要 FG_CHIP_PROCESS=1）；"
+                         f"freeze＝送去判讀的畫面卡住 {FREEZE_TEST_S} 秒（測畫面凍結）")
     args = ap.parse_args()
     if args.chip:   # 要在載入模型之前設；殘留的 YuNet HEF、合批設定拿掉，免得混進來
         for k in ("FG_YUNET_HEF", "FG_CHIP_BATCH"):
@@ -391,7 +410,7 @@ def main():
         cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(TITLE, W, H)
 
-    analyzer = Analyzer(args, doll, slots, rots, run_pose, det, det_v5, feat, ctx, (W, H), cam_box, s)
+    analyzer = Analyzer(args, doll, slots, rots, run_pose, det, det_v5, feat, ctx, (W, H), cam_box, s, osd=slot.get("osd"))
     analyzer.start()
     interval = 1 / args.fps - 0.5 / src_fps   # 距離上次送去判讀超過這麼久，就把這一幀送去
     last_sent, wall0, frames, skipped = -1e9, None, 0, 0

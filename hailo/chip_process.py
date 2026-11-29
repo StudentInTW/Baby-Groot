@@ -25,7 +25,19 @@ hailortcli 量 batch 1 每秒 58 張、batch 8 每秒 95 張）。不等湊滿�
 已知限制：
 - 一次只有一批在子程序裡（送出、等結果、再送下一批），傳圖和晶片運算沒有重疊。
 - 子程序重開時（等裝置恢復、重新載模型）那幾秒沒有判讀，次數在 chip_process.restarts。
-  晶片斷線時子程序馬上報錯，重開約 1.4 秒；子程序卡住（沒結束也沒回）要等 CALL_TIMEOUT_S 才發現，約 13.5 秒。
+  晶片斷線時子程序馬上報錯，重開約 1.4 秒（11/28 三個模型都在晶片時 2–3 秒）。
+  晶片沒回應（HailoRTTimeout）時要等滿子程序裡的逾時才發現：原本 10 秒，11/28 ③ 25 床一次 4 張 8 小時有 2 次、
+  單床 14 秒沒判讀，所以縮成 JOB_TIMEOUT_MS（預設 1 秒）。子程序本身卡住（沒結束也沒回）要等 CALL_TIMEOUT_S 才發現。
+
+等候上限（11/28 縮短）：
+- 子程序裡等一個晶片工作最多 JOB_TIMEOUT_MS（FG_CHIP_TIMEOUT_MS，預設 1000）。平常一個工作 15–100 ms
+  （結果.md：RTMO、口鼻 F 每張約 15–20 ms，一批最多 4 張）。只在子程序裡縮；同一個程序裡跑時照舊 10 秒
+  （多條執行緒同時排在晶片上，一個工作可能等很久，逾時會觸發同程序重連，那條路可能卡死）。
+- 子程序剛開好時每個模型先跑一張暖機（還是用 10 秒），跑過了才縮：第一次呼叫比較慢也不會被當成沒回應、一直重開。
+- 主程序等一次走共用記憶體的呼叫（一批不超過容量＝子程序裡一個晶片工作）最多 CALL_TIMEOUT_S＝逾時＋1 秒；
+  走管線的呼叫（一次超過容量：一床好幾張口鼻小塊、比對工具一次 32 張）一次好幾個工作，每張多等 PIPE_PER_IMAGE_S
+  （口鼻 2 張 3 秒、RTMO 32 張 18 秒；原本一律 12 秒，一次一張時一床 2 張口鼻小塊、子程序卡住就要 12 秒才發現）。
+- call_max_s：成功的呼叫最久花幾秒（送出到拿回結果，含傳圖）。soak_chip 每分鐘記一次再歸零，看逾時還留多少餘裕。
 """
 
 import atexit
@@ -36,14 +48,16 @@ import threading
 import time
 from pathlib import Path
 
-CALL_TIMEOUT_S = 12        # 一次呼叫超過這麼久沒回 → 當作卡住，砍掉重開子程序。比子程序裡等晶片的 10 秒
-                           # （hailo_infer.TIMEOUT_MS）長一點：晶片沒反應時子程序自己先報錯；子程序本身卡住時，
-                           # 所有床約 13.5 秒沒判讀（11/23 把子程序暫停來測；原本 30 秒＋先等它自己結束 5 秒是 36.5 秒）
+JOB_TIMEOUT_MS = int(os.environ.get("FG_CHIP_TIMEOUT_MS") or 1000)   # 子程序裡等一個晶片工作最多這麼久（11/28：10 秒→1 秒）
+CALL_TIMEOUT_S = JOB_TIMEOUT_MS / 1000 + 1   # 走共用記憶體的呼叫超過這麼久沒回 → 子程序本身卡住，砍掉重開。比子程序裡的
+                           # 逾時長一點：晶片沒反應時子程序自己先報錯（11/23 把子程序暫停來測：當時 12 秒，所有床約 13.5 秒沒判讀）
+PIPE_PER_IMAGE_S = 0.5     # 走管線的呼叫（一次超過容量）：一次好幾個晶片工作，每張多等這麼久
 START_TIMEOUT_S = 180      # 子程序開好所有模型最多等這麼久（裝置剛重開時要等它恢復）
 MAX_BATCH = max(1, int(os.environ.get("FG_CHIP_BATCH") or 1))   # 一批最多幾張；1＝不合批
-WAIT_S = 2 * CALL_TIMEOUT_S + START_TIMEOUT_S + 60              # 合批時，一個請求最多等這麼久（送兩次、中間重開一次）
+WAIT_S = 2 * (CALL_TIMEOUT_S + 32 * PIPE_PER_IMAGE_S) + START_TIMEOUT_S + 60             # 合批時，一個請求最多等這麼久（送兩次、中間重開一次）
 restarts = 0               # 這個程序裡重開子程序的次數（評估 log 要記下來）
 batches = batched_frames = 0   # 合批時送了幾批、共幾張（平均一批幾張＝batched_frames / batches）
+call_max_s = 0.0           # 成功的呼叫最久花幾秒（soak_chip 每分鐘讀一次再歸零）
 
 _LOCK = threading.Lock()   # 一次只讓一條執行緒跟子程序講話
 _SPECS = []                # 開過的模型 (path, batch)；子程序重開時照這個順序全部重開
@@ -93,12 +107,16 @@ def _child(conn, specs):
     晶片出錯就回報後直接結束：在這裡重連的話，還有送出去的工作時 VDevice.release() 可能卡死（合批時一定有）；
     整個程序結束比較乾淨，主程序會重開一個新的。"""
     os.environ["FG_CHIP_PROCESS"] = "0"
+    import numpy as np
     import hailo.hailo_infer as hi
     hi.RECONNECT = False
     hefs, shms = [], {}
     try:
         for path, batch in specs:
             hefs.append(hi.Hef(path, batch))
+        for h in hefs:             # 暖機：第一次跑比較慢，用原本的逾時；跑過了才縮短
+            h(np.zeros((1,) + tuple(h.input_shape), np.uint8))
+        hi.TIMEOUT_MS = JOB_TIMEOUT_MS
         conn.send(("ready", [(h.input_name, h.input_shape, h.outputs, h.original_names) for h in hefs]))
     except Exception as e:
         conn.send(("error", f"{type(e).__name__}: {e}"))
@@ -180,12 +198,12 @@ def _restart(reason):
                 raise RuntimeError(f"晶片子程序 {START_TIMEOUT_S} 秒內重開不了") from e
             time.sleep(2)
     restarts += 1
-    print(f"[chip_process] {time.time() - t0:.0f} 秒後重開好了（這個程序第 {restarts} 次）", flush=True)
+    print(f"[chip_process] {time.time() - t0:.1f} 秒後重開好了（這個程序第 {restarts} 次）", flush=True)
 
 
-def _reply():
-    if not _conn.poll(CALL_TIMEOUT_S):
-        raise TimeoutError(f"{CALL_TIMEOUT_S} 秒沒有回應")
+def _reply(timeout):
+    if not _conn.poll(timeout):
+        raise TimeoutError(f"{timeout} 秒沒有回應")
     status, out = _conn.recv()
     if status != "ok":
         raise RuntimeError(out)
@@ -199,18 +217,22 @@ def _send_recv(k, images):
         n = len(images)
         s.inp[:n] = images
         _conn.send(("shm", k, n, s.shm.name, s.cap))
-        _reply()
+        _reply(CALL_TIMEOUT_S)
         return [o[:n].copy() for o in s.outs]
     _conn.send((k, images))
-    return _reply()
+    return _reply(CALL_TIMEOUT_S + PIPE_PER_IMAGE_S * len(images))
 
 
 def _call(k, images):
     """送一批給子程序；卡住或子程序死掉就重開、重送一次。"""
+    global call_max_s
     with _LOCK:
         for attempt in (1, 2):
             try:
-                return _send_recv(k, images)
+                t = time.perf_counter()
+                out = _send_recv(k, images)
+                call_max_s = max(call_max_s, time.perf_counter() - t)
+                return out
             except Exception as e:
                 if attempt == 2:
                     raise

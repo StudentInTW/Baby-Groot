@@ -6,7 +6,7 @@ crib_context.py
 輸入：eval_video.py 存的每幀判定（outputs/video_eval/<影片>_frames.csv，用主流程 v7＋床位，
 舊的每幀判定沒有 v7 欄時用 v6＋床位、也沒有 v6 欄時用 v3＋床位；要先跑過、每秒 5 幀），
 再讀一次影片算兩個便宜的特徵（都在縮成長邊 160 像素的小圖上算，比找臉便宜得多）：
-  床位邊緣一圈的移動量（跟前一幀比）、跟空床參考畫面的色差。
+  床位邊緣一圈的移動量（跟前一幀比）、跟空床參考畫面的局部色差（切成 8×8 格取最大的那格，2026/11/28 起；原本是整床平均）。
 空床參考畫面：床位檔的 empty_ref 欄（影片第幾秒是空床）；實機是安裝時拍一張。
 
 用法：
@@ -31,7 +31,7 @@ from evaluation import video_labels
 from evaluation.video_labels import read_csv
 from pipeline.crib_detect import main_mode
 from pipeline.crib_state import (
-    ARM, CARE_HOLD, CONFIRM, EMPTY_TH, MOTION_TH, AlertState, CribState, EdgeFeatures, read_empty_ref,
+    ARM, BLIP, CARE_HOLD, CONFIRM, CONFIRM_LONG, EMPTY_TH, GRID, MOTION_TH, AlertState, CribState, EdgeFeatures, read_empty_ref,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +75,7 @@ def saved_fps(path):
 def run(name, ann, mode=None, fps=FPS, phase=0, tag=""):
     doll, slot = next(iter(ann["slots"].items()))
     frames = {float(r["t"]): r for r in read_csv(EVAL_DIR / f"{name}_frames.csv") if r["doll"] == doll}
-    base, ctx, rows = AlertState(3, 2, 1), CribState(), []
+    base, ctx, rows = AlertState(3, 2, BLIP), CribState(), []
     mode = mode or main_mode(next(iter(frames.values()), {}))
     print(f"{name}：燈號依 {mode}" + (f"｜每秒 {fps:g} 幀、起點 {phase}" if fps != FPS else ""))
     for t, motion, diff in features(name, slot, fps, phase):
@@ -195,7 +195,7 @@ def draw(name, rows, ann, out_path, fps=FPS):
         for r in rows:
             cv2.rectangle(img, (xs(r["t"]), y + 3), (max(xs(r["t"]) + 1, xs(r["t"] + 1 / fps)), y + row_h - 3),
                           COLORS[r[key]], -1)
-    for key, label, scale, th in (("motion", "edge motion", 0.2, MOTION_TH), ("ref_diff", "diff to empty", 60, EMPTY_TH)):
+    for key, label, scale, th in (("motion", "edge motion", 0.2, MOTION_TH), ("ref_diff", "diff to empty", 150, EMPTY_TH)):
         y += row_h + 10 if key == "motion" else 70
         cv2.putText(img, label, (10, y + 35), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1)
         cv2.line(img, (left, y + 60 - int(60 * th / scale)), (W - 20, y + 60 - int(60 * th / scale)), (0, 0, 255), 1)
@@ -243,7 +243,7 @@ def main():
     if outs:
         summarize(outs)
     print(f"\n參數：邊緣移動門檻 {MOTION_TH}、動作停 {CARE_HOLD} 秒算離開、離開後 {ARM} 秒內可判空床、"
-          f"空床色差門檻 {EMPTY_TH}、相符 {CONFIRM} 秒才判空床\n輸出：{OUT_DIR}")
+          f"空床＝{GRID}×{GRID} 格每一格色差都 < {EMPTY_TH}、相符 {CONFIRM} 秒才判空床（正在紅燈、開機時 {CONFIRM_LONG} 秒）\n輸出：{OUT_DIR}")
 
 
 if __name__ == "__main__":

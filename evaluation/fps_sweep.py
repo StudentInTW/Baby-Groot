@@ -131,7 +131,7 @@ def main():
     ap.add_argument("--eval-dir", default="outputs/video_eval", help="eval_video 的輸出資料夾（每秒 5 幀的 *_frames.csv）")
     ap.add_argument("--on", type=float, default=3)
     ap.add_argument("--off", type=float, default=2)
-    ap.add_argument("--blip", type=float, default=1)
+    ap.add_argument("--blip", type=float, default=eval_video.BLIP, help="預設主流程 crib_state.BLIP（2026/11/29 起 2 秒）")
     ap.add_argument("--json", help="另存明細")
     ap.add_argument("--mode", default=MODE, choices=["v7_slot", "v6_slot"], help=f"依哪一種判定（預設主流程 {MODE}）")
     ap.add_argument("--rates", type=float, nargs="*", default=[], help="另外算這些每床每秒幀數（小數也可以，5 種起點）")

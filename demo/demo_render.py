@@ -123,7 +123,7 @@ def timeline_states(name, slot, end):
         since = ctx.alarm.since_hidden
         show = display_state(ctx, state, hidden, vlm_hidden)
         rows.append({"t": t, "show": show, "hidden": hidden, "count": t - since if since is not None else 0.0,
-                     "adult": ctx.last_motion is not None and t - ctx.last_motion < crib_state.CARE_HOLD,
+                     "adult": ctx.adult(t),
                      "matches": diff is not None and diff < crib_state.EMPTY_TH,
                      "vlm": checks[-1] if checks else None})
     return rows
