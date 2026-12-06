@@ -641,6 +641,7 @@ uv run python -m demo.live_view IMG_8432 --start 80 --fault freeze@90  # test th
 uv run python -m demo.live_view IMG_8432 --start 80 --chip   # demo configuration: RTMO-m, the mouth/nose model and RetinaFace on the UGen300 (needs the HEFs and pyHailoRT, see below)
 uv run python -m demo.live_wall --chip                # finals demo: 8 pre-recorded per-crib doll videos judged live at once (demo/wall_playlist.json)
 FG_NTFY_TOPIC=<topic> uv run python -m demo.live_wall --chip --fullscreen   # the same, with red alerts pushed to a phone
+uv run python -m demo.live_wall --chip --grid-only --fullscreen   # the same, crib grid only: no header bar or side panel (for recording)
 uv run python -m demo.live_wall --chip --no-window --no-push --duration 600   # 10-minute check without a window, per-crib rates logged every minute
 uv run python -m demo.live_wall --chip --fault hang@60 kill@120   # test the purple light on the wall: hang, then kill, the chip process
 FG_NTFY_TOPIC=<topic> uv run python -m demo.ntfy_push --repeat 3   # time three test pushes to the phone

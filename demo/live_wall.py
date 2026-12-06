@@ -38,6 +38,7 @@ live_wall.py
     uv run python -m demo.live_wall --clip bed308_v4_122418:50:100    # 不用播放清單，直接指定片段（影片:開始:結束，可給好幾個）
     uv run python -m demo.live_wall --chip                            # 決賽展演的設定（live_view.CHIP_FINALS：RTMO、口鼻、RetinaFace 在 UGen300）
     $env:FG_NTFY_TOPIC="<topic>"; uv run python -m demo.live_wall --chip --fullscreen    # 展演：紅燈推播到手機
+    uv run python -m demo.live_wall --chip --grid-only --fullscreen   # 只畫 8 床的格子（沒有上方列和右邊的護理站欄；錄影片用）
     uv run python -m demo.live_wall --chip --no-window --no-push --duration 600           # 不開視窗的測試（不推播、10 分鐘；
                                                                                           # 展演最多播 3 分鐘，11/28 取消了整夜測試）
     uv run python -m demo.live_wall --chip --fault hang@60 kill@120 error@180:03          # 測紫燈：晶片卡住、當掉、03 床判讀出錯 5 秒
@@ -549,7 +550,8 @@ class Wall:
         # 紅燈中的床 → (開始時間, 是不是離線恢復後接著紅)；結束的紅燈 [(床, 開始, 結束, 怎麼結束, 離線恢復後接著紅)]（展演時鐘秒）
         self.red_open, self.reds = {}, []
         self.startup = {}       # main() 填：程式啟動到亮燈各步驟幾秒
-        self.top, self.side = int(76 * k), int(400 * k)
+        # --grid-only：沒有上方列和右邊欄，8 床的格子撐滿整個畫面（Harry 12/06：錄影片只要 8 床的畫面）
+        self.top, self.side = (0, 0) if args.grid_only else (int(76 * k), int(400 * k))
         pad = self.pad = int(14 * k)
         gw, gh = self.W - self.side - 2 * pad, self.H - self.top - 2 * pad
         self.tw, self.th = (gw - (COLS - 1) * pad) // COLS, (gh - (ROWS - 1) * pad) // ROWS
@@ -734,8 +736,10 @@ class Wall:
         return self._pills[key]
 
     def draw_base(self, counts, rate):
-        """上方列＋右邊欄（PIL）：每秒重畫一次，事件或燈號統計變了也重畫。"""
+        """上方列＋右邊欄（PIL）：每秒重畫一次，事件或燈號統計變了也重畫。--grid-only 時只有底色。"""
         k, W, H = self.k, self.W, self.H
+        if self.args.grid_only:
+            return np.full((H, W, 3), BG[::-1], np.uint8)
         img = Image.new("RGB", (W, H), BG)
         d = ImageDraw.Draw(img)
         # 上方列
@@ -1016,6 +1020,8 @@ def main():
                     help=f"燈號依哪一種判定（預設主流程 {crib_detect.MAIN_MODE}）")
     ap.add_argument("--width", type=int, default=1920, help="畫面寬度（高度＝寬度×9/16）")
     ap.add_argument("--fullscreen", action="store_true", help="一開始就全螢幕（f 鍵切換）")
+    ap.add_argument("--grid-only", action="store_true",
+                    help="只畫 8 床的格子：不畫上方列和右邊的護理站欄，格子撐滿整個畫面（錄影片、展演用）")
     ap.add_argument("--no-window", action="store_true", help="不開視窗（長時間測試用）")
     ap.add_argument("--save", help="同時把牆面存成影片（.mp4；會多吃 CPU，備用影片才開）")
     ap.add_argument("--snapshot", help="結束時把最後一個畫面存成圖（.png；檢查版面用）")
