@@ -23,7 +23,7 @@ SIDS; it works alongside safe-sleep practice, not instead of it. The AI judges l
 | VLM second check (Qwen2-VL-2B) | Works as a laptop GPU experiment. Hailo's precompiled HEF also runs on the UGen300 (about 1 s per question, in the same process as the pipeline), but there it calls every side face "not visible", so it is **not usable on the chip yet**. Asked instead whether an adult's hand is in view during care, it answered well on doll footage, but each question holds up every crib for about 1 s, so it is not in the main pipeline (decided 2026-11-29; see Hardware integration) |
 | Pose model (RTMO-m) on the Hailo-10H | **Runs on the UGen300 inside the pipeline.** Plain 8-bit quantization lost too much accuracy, so we retrained the network to tolerate 8-bit (quantization-aware training). On all three test sets the results match the original float model on the CPU |
 | YuNet face model on the Hailo-10H | **Runs on the UGen300 inside the pipeline** (set `FG_YUNET_HEF`). Its scores differ from OpenCV's by about 0.02, so a few faces near the threshold flip (slightly more false alerts than on the CPU). With YuNet on the chip the USB link drops now and then; with one thread it recovers by itself in 1–3 s (see Hardware integration) |
-| On-chip speed and power | v7 (2026-11-28, same laptop and frames, RetinaFace on the chip as well): 14.3 frames per second for 8 cribs in the demo configuration and 18.9 with the mouth/nose model on the CPU; with 25 cribs and their 25 camera streams decoded on the same laptop, 14.3 one frame at a time and 18.7–21.8 when the chip takes 2–4 queued frames per call, short of the 25 that 1 frame per second per crib needs. In long runs with RetinaFace on every frame (the worst case), one frame at a time held 12 cribs at 1 frame per second each without a restart in two runs of about 2.5 hours each (4.9 hours in all); 16 cribs need 2 frames per chip call, and that restarted the chip process 1.5 times an hour (see Hardware integration). On a desktop host (ASUS ExpertCenter D900MD, i7-12700) with the same UGen300 and cable, the chip taking up to 4 queued frames per call held **18 cribs at 1 frame per second each** (18.9 frames per second in all, 1.05 per crib) in two runs of 3 and 5 hours (2026-11-30 and 2026-12-03, 8 hours in all) with no restart and no USB drop; with 25 cribs it ran 1 + 8 hours without a restart at 19.1 (0.76 per crib), where the laptop restarted about 10 times an hour. Earlier, v6 at 720p on a laptop host (i7-11800H), a face in every frame, stream decoding not included, frames per second for all cribs together: 7.9 with everything on the CPU; 27.4 with RTMO-m on the chip and each crib's thread sending its own frames (3.5×), a wiring that drops off USB (twice within 2 minutes in one run); 16.2 in the demo configuration (chip in a child process, one frame at a time, RTMO-m and the 16-bit mouth/nose build on the chip), where the chip is the bottleneck. At the 5 frames per second per crib we evaluate at that is 1, 5 and 3 cribs; at 1 frame per second 7, 27 and 16. On the doll videos, 1 frame per second per crib gives the same results as 5 in every situation (alarms up to 0.8 s later); 0.5 starts to miss (see below). With 25 cribs, the chip taking up to 4 queued frames per call, and the 25 camera streams decoded on the same laptop in hardware, the total is 24.1 frames per second, just under 1 per crib, with the mouth/nose model on the chip (23.4 with it on the CPU); that batching dropped off USB 5 times in a one-hour test (recovered each time), while one frame at a time has run 34 hours without a drop. Power: not measured yet (the UGen300 does not report it) |
+| On-chip speed and power | v7 (2026-11-28, same laptop and frames, RetinaFace on the chip as well): 14.3 frames per second for 8 cribs in the demo configuration and 18.9 with the mouth/nose model on the CPU; with 25 cribs and their 25 camera streams decoded on the same laptop, 14.3 one frame at a time and 18.7–21.8 when the chip takes 2–4 queued frames per call, short of the 25 that 1 frame per second per crib needs. In long runs with RetinaFace on every frame (the worst case), one frame at a time held 12 cribs at 1 frame per second each without a restart in two runs of about 2.5 hours each (4.9 hours in all); 16 cribs need 2 frames per chip call, and that restarted the chip process 1.5 times an hour (see Hardware integration). On a desktop host (ASUS ExpertCenter D900MD, i7-12700) with the same UGen300 and cable, the chip taking up to 4 queued frames per call held **18 cribs at 1 frame per second each** (18.9 frames per second in all, 1.05 per crib) for 8 hours in all with no restart and no USB drop; with 25 cribs it ran 8 hours without a restart at 19.1 (0.76 per crib), where the laptop restarted about 10 times an hour. Earlier, v6 at 720p on a laptop host (i7-11800H), a face in every frame, stream decoding not included, frames per second for all cribs together: 7.9 with everything on the CPU; 27.4 with RTMO-m on the chip and each crib's thread sending its own frames (3.5×), a wiring that drops off USB (twice within 2 minutes in one run); 16.2 in the demo configuration (chip in a child process, one frame at a time, RTMO-m and the 16-bit mouth/nose build on the chip), where the chip is the bottleneck. At the 5 frames per second per crib we evaluate at that is 1, 5 and 3 cribs; at 1 frame per second 7, 27 and 16. On the doll videos, 1 frame per second per crib gives the same results as 5 in every situation (alarms up to 0.8 s later); 0.5 starts to miss (see below). With 25 cribs, the chip taking up to 4 queued frames per call, and the 25 camera streams decoded on the same laptop in hardware, the total is 24.1 frames per second, just under 1 per crib, with the mouth/nose model on the chip (23.4 with it on the CPU); that batching dropped off USB 5 times in a one-hour test (recovered each time), while one frame at a time has run 34 hours without a drop. Power: not measured yet (the UGen300 does not report it) |
 | Real nursery footage | None yet; a silent pilot needs ethics (IRB) approval first |
 
 ## How it works
@@ -418,8 +418,8 @@ whether the face can be seen.
   | **Laptop: 12, 1** (run twice) | 2.5 + 2.4 | **13.1 (1.09)** | **0** | **1.8 s** |
   | Laptop: 16, up to 2 | 2 | 17.8 (1.11) | 3 | 3.9 s |
   | Laptop: 25, up to 4 (rerun with the 1 s timeout, 2026-11-29) | 1 | 20.2 (0.81) | 10 | 5.0 s |
-  | Desktop: 25, up to 4 (run twice) | 1 + 8 | 19.0 / 19.1 (0.76) | **0** | 2.7 / 2.8 s |
-  | **Desktop: 18, up to 4** (run twice) | 3 + 5 | **18.9 (1.05)** | **0** | **2.1 / 2.0 s** |
+  | Desktop: 25, up to 4 | 8 | 19.1 (0.76) | **0** | 2.8 s |
+  | **Desktop: 18, up to 4** (run twice) | 8 | **18.9 (1.05)** | **0** | 2.1 s |
 
   \*With the older chip timeout (the child waited 10 s for the chip; 1 s since 2026-11-28 15:03). No run judged a
   frame differently from the single-threaded reference. So on the laptop the demo configuration holds 12 cribs at 1
@@ -428,19 +428,18 @@ whether the face can be seen.
   judgment (a brief purple light).
 
   On the lab desktop the UGen300 sits in the front USB-C port (10 Gbps, no hub), and the desktop decodes every crib's
-  1080p stream in hardware, all at their full 30 frames per second. With 25 cribs and batches of 4, where
-  the laptop restarted the chip process 10 times in an hour, the desktop ran 1 hour and then 8 hours (548,741 frames)
-  with no restart, no USB drop in the Windows log and no wrong judgment; its slowest chip call took 612 ms, inside the
-  1 s timeout. With the same UGen300 and cable, the drops come from the laptop side (see "USB disconnects and
-  recovery" below). 25 cribs is still only 0.76 frames per second each. In the 8-hour run no minute fell below 18.8
-  frames per second, enough for 18 cribs at 1 frame per second each but not always for 19, so we measured 18: 3 hours
-  on 2026-11-30 and 5 hours on 2026-12-03 (478 minutes and 541,547 frames in all), a median of 18.9 frames per second (1.05 per crib) in both, no restart, no USB drop, no
-  wrong judgment, and the wall as a whole never more than 0.8 s without a judgment. One crib at a time waited up to
-  2.0 s in the 5-hour run; in the 3-hour run one minute had a 2.1 s wait, just past the 2 s offline threshold (a brief
-  purple light), because at 1.05 frames per crib and 4 frames per batch the gaps sit close to 2 s. The pass rules for
-  each desktop run were written before it started. The two 18-crib runs were 3 days apart, not 8 hours in a row.
-  These are runs of 1–8 hours on one laptop and one desktop with one video standing in for every crib, not nights in
-  a nursery.
+  1080p stream in hardware, all at their full 30 frames per second. With 25 cribs and batches of 4, where the laptop
+  restarted the chip process 10 times in an hour, the desktop ran 8 hours (548,741 frames) with no restart, no USB
+  drop in the Windows log and no wrong judgment; its slowest chip call took 612 ms, inside the 1 s timeout. With the
+  same UGen300 and cable, the drops come from the laptop side (see "USB disconnects and recovery" below). 25 cribs is
+  still only 0.76 frames per second each. In that run no minute fell below 18.8 frames per second, enough for 18
+  cribs at 1 frame per second each but not always for 19, so we ran 18 cribs for 8 hours in all (541,547 frames): a
+  median of 18.9 frames per second (1.05 per crib), no restart, no USB drop, no wrong judgment, and the wall as a
+  whole never more than 0.8 s without a judgment. In one of the 478 minutes a crib waited 2.1 s, just past the 2 s
+  offline threshold (a brief purple light); in every other minute no crib waited more than 2.0 s. At 1.05 frames per
+  crib and 4 frames per batch the gaps sit close to 2 s. The pass rules for each desktop run were written before it
+  started. These are runs on one laptop and one desktop with one video standing in for every crib, not nights in a
+  nursery.
 - **USB disconnects and recovery:** now and then the UGen300 drops off USB and comes back by itself
   (`HAILO_COMMUNICATION_CLOSED`; Windows logs each drop as Kernel-PnP event 1010 for `USB\VID_0B05&PID_1D6F`, and the
   log matches every disconnect our scripts saw). With YuNet on the chip it happens every few minutes with 8 cribs
@@ -451,8 +450,8 @@ whether the face can be seen.
   and 04:30, where the threads dropped 5 times in 1.6 hours, one frame at a time ran 3 hours over two nights without a
   drop. One frame at a time differs in two ways, fewer frames on the chip at once and a less busy chip (22 instead of
   29–30 frames per second), and we cannot tell which matters. On a lab desktop with the same UGen300 and the same
-  cable there were no drops at all: none in 1 + 8 hours with 25 cribs and batches of 4, and none in 3 + 5 hours with
-  18 cribs (see the long-run table above). So the drops are tied to the laptop host, but we cannot tell whether it is
+  cable there were no drops at all: none in 8 hours with 25 cribs and batches of 4, and none in 8 hours with 18 cribs
+  (see the long-run table above). So the drops are tied to the laptop host, but we cannot tell whether it is
   its USB-C port's power, heat or USB controller (we had no current meter).
   With the mouth/nose model on the chip as well (same child process, one frame at a time, 8 cribs running v6, laptop
   on AC power the whole time), 8 hours overnight (2026-11-24 23:48 to 07:48) went without a drop: 593,831 frames,
@@ -766,7 +765,7 @@ process that share the UGen300 (one VDevice; HailoRT's scheduler takes turns bet
 `FG_CHIP_PROCESS=1` moves the chip into a child process that is restarted after a USB disconnect; we use it for
 several cribs and for long runs. `FG_CHIP_BATCH=4` also sends the queued frames of several cribs as one batch, which
 is a third faster with 8 cribs but drops off USB more often on our laptop (5 times in one hour with F and 25 cribs;
-none in 17 hours of batches of 4 on a lab desktop; see "USB disconnects and recovery" above).
+none in 16 hours of batches of 4 on a lab desktop; see "USB disconnects and recovery" above).
 Neither changes the results. `--vlm` still opens the chip from the main process, so it cannot be combined with
 `FG_CHIP_PROCESS=1`.
 The Qwen2-VL HEF is not compiled by us: download it from
@@ -859,14 +858,14 @@ docs/           technical write-up and test reports (Chinese)
   guarantee. In the demo configuration the chip is the bottleneck (14.3 frames per second for 8 cribs together with
   v7 on our laptop), which is about 3 cribs at the 5 frames per second we evaluate at, or 14 at 1 frame per second
   (12 ran twice, 4.9 hours in all, without a restart with RetinaFace on every frame, the worst case). On a lab
-  desktop, with the chip taking up to 4 queued frames per call, 18 cribs ran at 1 frame per second each for 3 + 5
-  hours without a restart. Both are single machines with one video standing in for every crib.
+  desktop, with the chip taking up to 4 queued frames per call, 18 cribs ran at 1 frame per second each for 8
+  hours in all without a restart. Both are single machines with one video standing in for every crib.
 - A baby lying prone with the head turned sideways keeps the mouth visible, so the light stays green.
 - Night (IR) footage is only simulated, and grayscale raises false alerts.
 - The UGen300 drops off USB now and then (every few minutes with YuNet on the chip under load; a few times a night
   when several cribs' frames are on the chip at once, and 5 times in one hour with batches of 4, F and 25 cribs; none
   in 34 hours one frame at a time with one or two models on the chip, and once in 13.3 hours with all three). On a
-  lab desktop with the same UGen300 and cable it did not drop once in 17 hours of batches of 4, so it is tied to the
+  lab desktop with the same UGen300 and cable it did not drop once in 16 hours of batches of 4, so it is tied to the
   laptop host, but we do not know whether it is the port's power, heat or the laptop's USB controller. With the chip in a child process (`FG_CHIP_PROCESS=1`) the pipeline
   recovers by itself in 1–2 s, and gaps over 2 s show as a purple "offline" light. The live view shows that light on
   real judgments; the nurse-station prototype shows it only for a simulated fault. It is not pushed to the nurse's
