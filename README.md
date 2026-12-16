@@ -683,12 +683,13 @@ phone buzzed (2026-11-28).
 The wall also sounds on the laptop: a head nurse we interviewed told us nurses do not use phones on shift and watch
 the station screen and computer instead. When a crib turns red it plays a beep and "Crib 3, nose and mouth hidden." in
 English, then a beep and the same sentence in Chinese, and then stays quiet until that crib turns red again; several
-new reds queue up one crib at a time, and a crib that clears before its turn is skipped. A yellow light plays one soft
-chime unless a red alarm is playing, and offline (purple) is silent (`demo/alarm_sound.py`; offline Windows voices, so nothing goes over the
-network).
+new reds queue up one crib at a time, and a crib that clears before its turn is skipped. Yellow and offline (purple)
+are silent (`demo/alarm_sound.py`; offline Windows voices, so nothing goes over the network): a yellow light lasts at
+most 3 s before it turns red, which sounds, or clears, and a sound for every yellow (a face turning away for a moment,
+a crib wheeled away while the empty-crib check confirms) would mostly be noise nobody has to act on.
 `--voice en|zh|off` (default both: English, then Chinese; en or zh says both plays in one language; off keeps the beeps
-without speech), `--alarm-gap` (seconds of silence between plays, also between queued cribs; default 1), `--no-chime`
-and `--no-sound` (no sound at all) change this.
+without speech), `--alarm-gap` (seconds of silence between plays, also between queued cribs; default 1), `--chime`
+(one soft chime on each new yellow, unless a red alarm is playing) and `--no-sound` (no sound at all) change this.
 `--display-fps` (default 15) sets how often the wall redraws: redrawing competes with judging for the CPU.
 
 The clickable nurse-station prototype is `demo/ui/index.html`: open it in a browser, no server needed. Without exported

@@ -5,7 +5,9 @@ alarm_sound.py
 - 某床一變紅燈就響（跟手機推播同時），響兩次就停：第一次「嗶聲＋英文」、第二次「嗶聲＋中文」，例如
   「Crib 3, nose and mouth hidden.」→「3號床，口鼻看不到。」。Harry 11/28–29：聲音可以、要說出幾號床口鼻看不到；
   「目前先設定警示兩次就好，一次英文，一次中文」。紅燈持續也不再響；解除後再紅才再響兩次。
-- 黃燈（口鼻剛看不到、3 秒倒數中）只叮一聲、不說話（Harry 11/29）：每次變黃叮一次，比紅燈的嗶聲輕、短；
+- 黃燈（口鼻剛看不到、3 秒倒數中）預設不出聲（Harry 12/16）：黃燈最多 3 秒，之後不是變回綠燈就是變紅燈（變紅才響就夠）；
+  叮聲卻很常響（臉轉開一下、工作人員剛靠近、床推走後確認空床那 2–10 秒），多半不用處理，容易讓人對警報麻木。
+  chime=True（live_wall --chime）才叮一聲（11/29–12/15 的預設）：每次變黃叮一次，比紅燈的嗶聲輕、短；
   正在響紅燈的警報時不叮（不蓋掉），叮到一半變紅就直接換成紅燈的警報。
 - 好幾床同時變紅：排隊一床一床說完（不會蓋掉正在說的）；還沒輪到就已經解除的床不說，正在說的那床解除了就停。
   離線（紫燈）不響。不做「護理師按確認」（Harry 否決）：紅燈照原本的規則，口鼻看得到 2 秒就自己解除，解除後不留標記。
@@ -143,9 +145,9 @@ def render_voices(cribs, langs):
 class Alarm:
     """trigger(crib)：新的紅燈，排兩次（英文、中文），沒在響就馬上響（Analyzer 的執行緒呼叫）。
     update(red_cribs)：主迴圈每一幀呼叫：上一次響完、隔 gap_s 秒就響隊伍裡的下一個；已經解除的床從隊伍拿掉，正在說的那床解除了就停。
-    yellow(crib)：變黃燈，叮一聲（正在響紅燈警報時不叮）。"""
+    yellow(crib)：變黃燈；chime=True 時叮一聲（正在響紅燈警報時不叮），預設不出聲。"""
 
-    def __init__(self, cribs=(), voice="both", gap_s=GAP_S, enabled=True, chime=True):
+    def __init__(self, cribs=(), voice="both", gap_s=GAP_S, enabled=True, chime=False):
         self.gap_s, self.enabled, self.voice, self.chime_on = gap_s, enabled, voice, chime
         self.kind = None   # 正在響的是 "red" 還是 "chime"
         self.chimes = 0
@@ -256,7 +258,7 @@ def main():
     ap.add_argument("--voice", default="both", choices=list(ORDER))
     ap.add_argument("--chime", action="store_true", help="只試聽黃燈的叮一聲")
     args = ap.parse_args()
-    alarm = Alarm(args.crib, args.voice)
+    alarm = Alarm(args.crib, args.voice, chime=args.chime)
     if args.chime:
         alarm.yellow(args.crib[0])
         time.sleep(CHIME[2] + 0.1)
