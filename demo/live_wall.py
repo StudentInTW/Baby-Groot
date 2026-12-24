@@ -15,7 +15,8 @@ live_wall.py
   背景送、逾時短，送不出去只記在事件列表，判讀照常。離線（紫燈）不推播（Harry 11/28 定）：--push-offline 才推，預設不推。
 - 紅燈警報聲（demo/alarm_sound.py，Harry 11/28–29 定）：某床一變紅燈筆電就響（跟推播同時），響兩次就停：「嗶聲＋英文」
   「Crib 3, nose and mouth hidden.」、隔 --alarm-gap 秒（預設 1）再「嗶聲＋中文」「3號床，口鼻看不到。」（--voice en／zh 兩次同一種語言、
-  off 只有嗶聲）。好幾床同時變紅就排隊說完；還沒輪到就解除的不說。黃燈只叮一聲、不說話（Harry 11/29；--no-chime 不叮）。
+  off 只有嗶聲）。好幾床同時變紅就排隊說完；還沒輪到就解除的不說。黃燈不出聲（Harry 12/16：黃燈最多 3 秒，變紅才響就夠；
+  叮聲多半不用處理，例如床推走後確認空床那幾秒也會黃）；--chime 才叮一聲（11/29–12/15 的預設）。
   離線（紫燈）不響、暫停時不響。
   沒有「護理師按確認」：紅燈照原本規則自己解除。
   每次紅燈的開始、結束時間記在 wall_*.json 的 reds（同時最多幾床紅、前一床解除到下一床變紅最短幾秒），對照播放清單用。
@@ -591,7 +592,7 @@ class Wall:
             elif prev == "red" and an.crib in self.red_open:
                 self.close_red(an.crib, t, "cleared")
         if show == "count" and prev not in (None, "count") and self.alarm is not None and not an.offline:
-            self.alarm.yellow(an.crib)   # 黃燈：叮一聲（正在響紅燈警報時不叮）
+            self.alarm.yellow(an.crib)   # 黃燈：--chime 時叮一聲（正在響紅燈警報時不叮），預設不出聲
         if show not in EVENT_TEXT or (prev is None and show != "empty"):
             return
         if show == "red" and new_alert and self.alarm is not None:   # 警報聲跟推播同時（先響，推播在背景送）
@@ -1035,7 +1036,8 @@ def main():
     ap.add_argument("--no-sound", action="store_true", help="紅燈不響警報聲")
     ap.add_argument("--voice", default="both", choices=list(alarm_sound.ORDER),
                     help="紅燈響兩次各說什麼語言（both：英文一次、中文一次，預設；en／zh：兩次同一種；off：只有嗶聲）")
-    ap.add_argument("--no-chime", action="store_true", help="黃燈不叮（預設叮一聲）")
+    ap.add_argument("--chime", action="store_true", help="黃燈叮一聲（預設不出聲，Harry 12/16）")
+    ap.add_argument("--no-chime", action="store_true", help=argparse.SUPPRESS)   # 舊的寫法（12/15 以前預設會叮）：現在本來就不叮
     ap.add_argument("--alarm-gap", type=float, default=alarm_sound.GAP_S,
                     help=f"兩次警報聲之間隔幾秒（預設 {alarm_sound.GAP_S:g}）")
     ap.add_argument("--fault", nargs="*", metavar="種類@秒[:床號]",
@@ -1064,7 +1066,7 @@ def main():
     mark("playlist_s")
     # 警報聲：每床的語音在背景合成（跟載入模型同時，不拖慢開機）；好之前紅燈只響嗶聲
     alarm = alarm_sound.Alarm([c for c, _, _ in cribs], args.voice, args.alarm_gap, enabled=not args.no_sound,
-                              chime=not args.no_chime)
+                              chime=args.chime and not args.no_chime)
 
     print("載入模型（RTMO、YuNet" + ("、口鼻小塊模型" if args.mode in ("v6_slot", "v7_slot") else "")
           + ("、RetinaFace" if args.mode == "v7_slot" else "") + "）…")

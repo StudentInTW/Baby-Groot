@@ -23,7 +23,7 @@ SIDS; it works alongside safe-sleep practice, not instead of it. The AI judges l
 | VLM second check (Qwen2-VL-2B) | Works as a laptop GPU experiment. Hailo's precompiled HEF also runs on the UGen300 (about 1 s per question, in the same process as the pipeline), but there it calls every side face "not visible", so it is **not usable on the chip yet**. Asked instead whether an adult's hand is in view during care, it answered well on doll footage, but each question holds up every crib for about 1 s, so it is not in the main pipeline (decided 2026-11-29; see Hardware integration) |
 | Pose model (RTMO-m) on the Hailo-10H | **Runs on the UGen300 inside the pipeline.** Plain 8-bit quantization lost too much accuracy, so we retrained the network to tolerate 8-bit (quantization-aware training). On all three test sets the results match the original float model on the CPU |
 | YuNet face model on the Hailo-10H | **Runs on the UGen300 inside the pipeline** (set `FG_YUNET_HEF`). Its scores differ from OpenCV's by about 0.02, so a few faces near the threshold flip (slightly more false alerts than on the CPU). With YuNet on the chip the USB link drops now and then; with one thread it recovers by itself in 1–3 s (see Hardware integration) |
-| On-chip speed and power | v7 (2026-11-28, same laptop and frames, RetinaFace on the chip as well): 14.3 frames per second for 8 cribs in the demo configuration and 18.9 with the mouth/nose model on the CPU; with 25 cribs and their 25 camera streams decoded on the same laptop, 14.3 one frame at a time and 18.7–21.8 when the chip takes 2–4 queued frames per call, short of the 25 that 1 frame per second per crib needs. In long runs with RetinaFace on every frame (the worst case), one frame at a time held 12 cribs at 1 frame per second each without a restart in two runs of about 2.5 hours each (4.9 hours in all); 16 cribs need 2 frames per chip call, and that restarted the chip process 1.5 times an hour (see Hardware integration). On a desktop host (ASUS ExpertCenter D900MD, i7-12700) with the same UGen300 and cable, the chip taking up to 4 queued frames per call held **18 cribs at 1 frame per second each** (18.9 frames per second in all, 1.05 per crib) for 8 hours with no restart and no USB drop; with 25 cribs it ran 8 hours without a restart at 19.1 (0.76 per crib), where the laptop restarted about 10 times an hour. Earlier, v6 at 720p on a laptop host (i7-11800H), a face in every frame, stream decoding not included, frames per second for all cribs together: 7.9 with everything on the CPU; 27.4 with RTMO-m on the chip and each crib's thread sending its own frames (3.5×), a wiring that drops off USB (twice within 2 minutes in one run); 16.2 in the demo configuration (chip in a child process, one frame at a time, RTMO-m and the 16-bit mouth/nose build on the chip), where the chip is the bottleneck. At the 5 frames per second per crib we evaluate at that is 1, 5 and 3 cribs; at 1 frame per second 7, 27 and 16. On the doll videos, 1 frame per second per crib gives the same results as 5 in every situation (alarms up to 0.8 s later); 0.5 starts to miss (see below). With 25 cribs, the chip taking up to 4 queued frames per call, and the 25 camera streams decoded on the same laptop in hardware, the total is 24.1 frames per second, just under 1 per crib, with the mouth/nose model on the chip (23.4 with it on the CPU); that batching dropped off USB 5 times in a one-hour test (recovered each time), while one frame at a time has run 34 hours without a drop. Power: not measured yet (the UGen300 does not report it) |
+| On-chip speed and power | v7 (2026-11-28, same laptop and frames, RetinaFace on the chip as well): 14.3 frames per second for 8 cribs in the demo configuration and 18.9 with the mouth/nose model on the CPU; with 25 cribs and their 25 camera streams decoded on the same laptop, 14.3 one frame at a time and 18.7–21.8 when the chip takes 2–4 queued frames per call, short of the 25 that 1 frame per second per crib needs. In long runs with RetinaFace on every frame (the worst case), one frame at a time held 12 cribs at 1 frame per second each without a restart in two runs of about 2.5 hours each (4.9 hours in all); 16 cribs need 2 frames per chip call, and that restarted the chip process 1.5 times an hour (see Hardware integration). On a desktop host (ASUS ExpertCenter D900MD, i7-12700) with the same UGen300 and cable, the chip taking up to 4 queued frames per call held **18 cribs at 1 frame per second each** (18.9 frames per second in all, 1.05 per crib) for 8 hours with no restart and no USB drop; with 25 cribs it ran 8 hours without a restart at 19.1 (0.76 per crib), where the laptop restarted about 10 times an hour. Earlier, v6 at 720p on a laptop host (i7-11800H), a face in every frame, stream decoding not included, frames per second for all cribs together: 7.9 with everything on the CPU; 27.4 with RTMO-m on the chip and each crib's thread sending its own frames (3.5×), a wiring that drops off USB (twice within 2 minutes in one run); 16.2 in the demo configuration (chip in a child process, one frame at a time, RTMO-m and the 16-bit mouth/nose build on the chip), where the chip is the bottleneck. At the 5 frames per second per crib we evaluate at that is 1, 5 and 3 cribs; at 1 frame per second 7, 27 and 16. On the doll videos (v7, re-scored 2026-12-24), 1 frame per second per crib still catches every danger that 5 does, with alarms at most 0.8 s later and one fewer yellow-light case; dangers are first missed at 0.2 (see below). With 25 cribs, the chip taking up to 4 queued frames per call, and the 25 camera streams decoded on the same laptop in hardware, the total is 24.1 frames per second, just under 1 per crib, with the mouth/nose model on the chip (23.4 with it on the CPU); that batching dropped off USB 5 times in a one-hour test (recovered each time), while one frame at a time has run 34 hours without a drop. Power: not measured yet (the UGen300 does not report it) |
 | Real nursery footage | None yet; a silent pilot needs ethics (IRB) approval first |
 
 ## How it works
@@ -323,13 +323,19 @@ whether the face can be seen.
     configuration gave 16.3 with 16 cribs once, earlier the same evening). Decoding the camera streams also needs
     the host CPU.
   - **How many frames per second each crib needs** (`evaluation/fps_sweep.py`, `docs/影片測試結果.md` §3m): we
-    re-scored the 30 doll videos v6 was not trained on, keeping every k-th of the stored 5 fps per-frame decisions
-    (each frame is judged on its own, so this equals running at 5/k fps) and trying every starting frame. At 1
-    frame per second or more, every situation matched 5 fps: dangers caught 34/35, yellow-light cases 10/13, false
-    alerts on safe segments 9–10 of 38–40 (10/40 at 5 fps; this was v6 with the 1 s reset of 2026-11-25); alarms came a
-    median 0.4 s and at most 0.8 s later. At
-    0.5 frames per second some starting frames miss 2 yellow-light cases and alarms come up to 2.8 s later. These
-    are dolls, mostly lying still; moving babies have not been tested at lower frame rates.
+    re-scored the 34 doll videos the mouth/nose model was not trained on (31 held-out, plus the three clips from a
+    postpartum nursery's own camera), keeping every k-th of the stored 5 fps per-frame decisions (each frame is judged
+    on its own, so this equals running at 5/k fps) and trying every starting frame. With v7 (re-scored 2026-12-24),
+    at 1 frame per second every danger was still caught from every starting frame (44/44) and alarms came at most
+    0.8 s later; false alerts on safe segments stayed at 6–9 per starting point anywhere from 0.72 to 1.25 frames
+    per second (7/51 at 5 fps), and one yellow-light case was lost (15/17 against 16/17: a prone doll with the head
+    turned, where the skipped frames left what looked like 2 s of visible mouth and nose). Where a clip starts with
+    the mouth and nose already covered, the alarm came exactly 3.0 s after the first frame at 5 fps and 3.0–3.8 s
+    after it at 1 frame per second. Dangers were still all caught at 0.33 frames per second and first missed at
+    0.2. The chip build gives the same dangers, 7 false alerts at most starting points and 15–16/17 yellow-light
+    cases; the 19-minute clip from another nursery's camera stays at 4/4 dangers and 0/5 false alerts at 1 frame
+    per second. v6 on 2026-11-25 (30 videos) also kept every danger it caught at 1 frame per second. These are
+    dolls, mostly lying still; moving babies have not been tested at lower frame rates.
   - **Caregiving pause and empty crib at 1 frame per second** (2026-11-26, `docs/影片測試結果.md` §3h): this logic
     compares consecutive judged frames, so we re-scored it with every starting frame. On the three clips from a
     postpartum nursery's own camera it matched 5 fps: 9/10 dangers caught (with the labels corrected
@@ -399,9 +405,9 @@ whether the face can be seen.
 
   \*The chip process restarted once during that run. In these runs 2 of the 25 hardware decoders fell back and lagged
   (on 2026-11-26 all 25 kept up), so the totals may be slightly low. No configuration reaches the 25 frames per
-  second that 25 cribs need at 1 frame per second each. On the doll videos, 0.72 frames per second per crib still
-  caught every danger that 5 caught, with alarms a median 1.0 s and at most 2.2 s later (`fps_sweep --rates`); these
-  are dolls, mostly lying still.
+  second that 25 cribs need at 1 frame per second each. On the doll videos (v7, re-scored 2026-12-24), 0.72 frames per second per crib still
+  caught every danger that 5 caught, with alarms a median 0.8 s and at most 2.2 s later (`fps_sweep --rates`; at 0.76,
+  the desktop's rate with 25 cribs, at most 2.0 s later); these are dolls, mostly lying still.
 
   Long runs on 2026-11-28 to 2026-12-03 (v7 with RetinaFace on every frame, all three models on the chip in the child
   process, the host decoding the cribs' 1080p streams at the same time,
@@ -683,12 +689,13 @@ phone buzzed (2026-11-28).
 The wall also sounds on the laptop: a head nurse we interviewed told us nurses do not use phones on shift and watch
 the station screen and computer instead. When a crib turns red it plays a beep and "Crib 3, nose and mouth hidden." in
 English, then a beep and the same sentence in Chinese, and then stays quiet until that crib turns red again; several
-new reds queue up one crib at a time, and a crib that clears before its turn is skipped. A yellow light plays one soft
-chime unless a red alarm is playing, and offline (purple) is silent (`demo/alarm_sound.py`; offline Windows voices, so nothing goes over the
-network).
+new reds queue up one crib at a time, and a crib that clears before its turn is skipped. Yellow and offline (purple)
+are silent (`demo/alarm_sound.py`; offline Windows voices, so nothing goes over the network): a yellow light lasts at
+most 3 s before it turns red, which sounds, or clears, and a sound for every yellow (a face turning away for a moment,
+a crib wheeled away while the empty-crib check confirms) would mostly be noise nobody has to act on.
 `--voice en|zh|off` (default both: English, then Chinese; en or zh says both plays in one language; off keeps the beeps
-without speech), `--alarm-gap` (seconds of silence between plays, also between queued cribs; default 1), `--no-chime`
-and `--no-sound` (no sound at all) change this.
+without speech), `--alarm-gap` (seconds of silence between plays, also between queued cribs; default 1), `--chime`
+(one soft chime on each new yellow, unless a red alarm is playing) and `--no-sound` (no sound at all) change this.
 `--display-fps` (default 15) sets how often the wall redraws: redrawing competes with judging for the CPU.
 
 The clickable nurse-station prototype is `demo/ui/index.html`: open it in a browser, no server needed. Without exported
