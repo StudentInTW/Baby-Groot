@@ -577,6 +577,12 @@ made after seeing results; the chip gives the same counts before and after.
   alerts over all 537 images are older babies sitting, crawling or standing with the face turned away, which a
   postpartum nursery does not have; on the nursery-like subset the first version raised one more than v4 (crying with the
   mouth wide open, strong light on the face; the second version raises one fewer). We adopted v6 for the stronger catch rate on doll footage and the nursery camera.
+- Our label and subset for each of the 700 SyRIP images are in `labels/syrip_mouth_nose_labels.csv` (file names and our
+  labels only, no images or SyRIP keypoints): `mouth_nose` is visible, partial or hidden (`label_source` says whether
+  we relabelled the photo by eye or took SyRIP's face-keypoint visibility); `object_at_mouth` is a pacifier or toy
+  (left out) or a hand (counted as danger); `subset` is the group each image is scored in, and
+  `nursery_like` with `not_nursery_reason` gives the tag. Each rate counts only images where the system found the baby,
+  so the 82 listed nursery-like images give 81 on the CPU and 80 on the chip.
 
 ### Earlier results
 
@@ -640,7 +646,7 @@ uv run python -m evaluation.eval_doll --face v6 --det-th 0.15 --batch 1   # v6: 
 uv run python -m evaluation.eval_doll --face v7 --det-th 0.15 --batch 1   # v7 (v6, then RetinaFace inside each doll judged hidden)
 uv run python -m evaluation.eval_syrip --face v7 --models rtmo   # real infant photos (dataset/SyRIP_Posture.zip); also --face v3, v4, v6
 uv run python -m evaluation.score_relabel            # SyRIP false alerts with the manual relabels (all 700 images)
-uv run python -m evaluation.syrip_nursery v3 v4 v6 v7   # SyRIP nursery-like subset (the subset lists, like the relabels, are not in the repository)
+uv run python -m evaluation.syrip_nursery v3 v4 v6 v7   # SyRIP nursery-like subset (reads working copies of the relabels and subset lists kept outside the repository; our label for each image is in labels/syrip_mouth_nose_labels.csv)
 uv run python -m evaluation.bench_multistream        # CPU throughput: how many cribs one host handles (--modes full v6 for the patch model's cost)
 ```
 
@@ -837,7 +843,8 @@ experiments/    earlier versions (v1, v2) and exploratory spikes kept for compar
 hailo/          HEF conversion (calibration, compile, quantization-aware training, emulator and on-chip comparison,
                 host-side decoders, HailoRT runner with drop-ins for YuNet, the mouth/nose patch model and RetinaFace,
                 RetinaFace TFLite-to-ONNX port, VLM runner, USB stress test), plan and results
-labels/         our annotations: doll photos, crib areas and timelines for the doll videos, one training-only sequence
+labels/         our annotations: doll photos, crib areas and timelines for the doll videos, one training-only sequence,
+                our mouth/nose labels for the SyRIP images (file names only)
 model/          YuNet face detector (MIT); RTMO-m downloads on first run; the mouth/nose patch model, RetinaFace and HEF files are not included
 docs/           technical write-up and test reports (Chinese)
 ```
@@ -845,7 +852,8 @@ docs/           technical write-up and test reports (Chinese)
 ## Data, privacy and licences
 
 - No real infant images are in this repository. The doll photos and videos are our own. Public datasets (SyRIP) and any
-  footage found online are used for internal evaluation only and are never committed.
+  footage found online are used for internal evaluation only and are never committed. For SyRIP the repository holds
+  only file names and our own mouth/nose labels, with the dataset authors' permission.
 - The system judges each frame locally and keeps only text events; it makes no new copy of the video and uploads nothing.
 - Third-party components and their licences: [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md). The optional
   `yolo` dependency group (Ultralytics, AGPL-3.0) is used only by the early v1/v2 experiments, not by the pipeline.

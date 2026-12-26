@@ -24,7 +24,7 @@
 - **`pipeline/infant_face_v4.py`（v3＋口鼻膚色檢查）、`pipeline/infant_face_v5.py`（v4＋臉三級 ok/warn/alert）留作對照**：v4 擋「只露眼睛」的假臉（SyRIP 誤報 10.9%），但雙眼距離 < 22 px 的臉不檢查，每床鏡頭上的側躺等於 v3；v5 加側臉 warn（娃娃影片好，但真實嬰兒召回/誤報仍輸 v3）。細節見 `docs/architecture.md`、`docs/影片測試結果.md` §3d、`docs/娃娃測試結果.md` §5。
 - **YOLOv8 是選配**（AGPL，只有 v1、v2 和評估比較會用到）：要用時 `uv sync --group yolo`。平常 `uv sync` 不會裝它，也不需要 PyTorch。
 - **這些不進 repo**：`dataset/`、`outputs/`、模型權重（YuNet 除外）、`docs/private/`（含 context/decisions/status）、`docs/archive/`（給隊友的舊任務單、托嬰時期文件）、`docs/*.docx` 同意書。`.gitignore` 已設定好。**repo 從 2026/10/28 起公開**：commit 進去的東西任何人都看得到。
-- **SyRIP 只能內部評估**：它的圖、以及由它產生的輸出圖，不可放進簡報、影片或 repo。
+- **SyRIP 只能內部評估**：它的圖、以及由它產生的輸出圖，不可放進簡報、影片或 repo。例外（ACLab 2026/12/24 同意、Harry 12/26 定「放repo」）：`labels/syrip_mouth_nose_labels.csv` 只有檔名、我們的口鼻標註和子集，沒有圖、也沒有 SyRIP 的關鍵點座標（`label_source`＝syrip_keypoints 的那些是從 SyRIP 關鍵點可見度換算的口鼻標註）；重產用 `outputs/paper_embc/supp/make_syrip_supp.py`（讀 `outputs/` 裡的重標和子集清單）。
 - **網路上找到的影片／圖片也只能內部評估**：標註放不進 repo 的 `labels/local_video_slots.csv`／`labels/local_video_labels.csv`（格式同 `labels/doll_video_*.csv`，`evaluation/video_labels.py` 會一起讀），名稱不寫進程式和公開文件。
 - **評估流程**（改了 `pipeline/` 就三套都要重跑；指令前面都是 `uv run python -m evaluation.`）：
   - SyRIP（測誤報）：`eval_syrip --face v6 --models rtmo`（對照 `--face v3`、`v4`）跑分 → `score_relabel` 用人工標註重算全部 700 張的誤報率 → **主要數字看 `syrip_nursery v3 v4 v6`**（像嬰兒室的仰躺 81 張：沒有大人的手、單獨躺著、臉夠大；拿掉奶嘴玩具，手擋口鼻算危險；清單在 `outputs/syrip_subsets/`，不進 repo）。全部睡姿的誤報 v6 26.3%，多半是坐爬站的大嬰兒。注意用 `--limit` 試跑會覆蓋 `outputs/syrip_eval/` 裡的 CSV。
